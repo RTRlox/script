@@ -13,8 +13,29 @@ local CONFIG_FILE = "ff_hub_config.json"
 local VISITED_FILE = "ff_visited.json"
 local SCRIPT_URL = "https://raw.githubusercontent.com/RTRlox/script/main/fruit.lua"
 
+local RarityOrder = { "Common", "Uncommon", "Rare", "Legendary", "Mythical" }
+local RarityRank = {
+	Common = 1,
+	Uncommon = 2,
+	Rare = 3,
+	Legendary = 4,
+	Mythical = 5
+}
+
+local FruitRarityMap = {
+	rocket = 1, spin = 1, blade = 1, chop = 1, spring = 1, bomb = 1, smoke = 1, spike = 1,
+	flame = 2, falcon = 2, ice = 2, sand = 2, dark = 2, diamond = 2,
+	light = 3, rubber = 3, barrier = 3, ghost = 3, magma = 3, quake = 3, buddha = 3, love = 3, spider = 3,
+	sound = 4, phoenix = 4, portal = 4, rumble = 4, pain = 4, blizzard = 4, gravity = 4, mammoth = 4, trex = 4, dough = 4, shadow = 4, venom = 4, control = 4, spirit = 4,
+	leopard = 5, kitsune = 5, dragon = 5, yeti = 5, gas = 5
+}
+
 local config = {
 	fruitFinder = true,
+	minRarity = "Common",
+	autoServerHop = true,
+	hopInterval = 120,
+
 	autoFarmLevel = false,
 	autoQuest = true,
 	autoFarmBoss = false,
@@ -46,6 +67,10 @@ pcall(function()
 		end
 	end
 end)
+
+if not RarityRank[config.minRarity] then
+	config.minRarity = "Common"
+end
 
 local function saveConfig()
 	pcall(function()
@@ -90,7 +115,7 @@ gui.ResetOnSpawn = false
 gui.Parent = guiParent
 
 local main = Instance.new("Frame")
-main.Size = UDim2.new(0, 390, 0, 310)
+main.Size = UDim2.new(0, 405, 0, 325)
 main.Position = UDim2.new(0, 20, 0.3, 0)
 main.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
 main.BorderSizePixel = 0
@@ -159,7 +184,7 @@ minBtn.MouseButton1Click:Connect(function()
 	tabBar.Visible = not minimized
 	contentHolder.Visible = not minimized
 	status.Visible = not minimized
-	main.Size = minimized and UDim2.new(0, 220, 0, 34) or UDim2.new(0, 390, 0, 310)
+	main.Size = minimized and UDim2.new(0, 220, 0, 34) or UDim2.new(0, 405, 0, 325)
 	minBtn.Text = minimized and "+" or "-"
 end)
 
@@ -183,7 +208,7 @@ local function createTab(name, order)
 	page.BackgroundTransparency = 1
 	page.BorderSizePixel = 0
 	page.ScrollBarThickness = 4
-	page.CanvasSize = UDim2.new(0, 0, 0, 320)
+	page.CanvasSize = UDim2.new(0, 0, 0, 340)
 	page.Visible = (order == 1)
 	page.Parent = contentHolder
 
@@ -230,7 +255,7 @@ end
 
 local function addNumberInput(parent, labelText, y, configKey, minVal, maxVal)
 	local lbl = Instance.new("TextLabel")
-	lbl.Size = UDim2.new(0.6, 0, 0, 26)
+	lbl.Size = UDim2.new(0.62, 0, 0, 26)
 	lbl.Position = UDim2.new(0, 6, 0, y)
 	lbl.BackgroundTransparency = 1
 	lbl.TextXAlignment = Enum.TextXAlignment.Left
@@ -241,8 +266,8 @@ local function addNumberInput(parent, labelText, y, configKey, minVal, maxVal)
 	lbl.Parent = parent
 
 	local box = Instance.new("TextBox")
-	box.Size = UDim2.new(0.35, -8, 0, 26)
-	box.Position = UDim2.new(0.65, 0, 0, y)
+	box.Size = UDim2.new(0.33, -8, 0, 26)
+	box.Position = UDim2.new(0.67, 0, 0, y)
 	box.BackgroundColor3 = Color3.fromRGB(38, 43, 56)
 	box.TextColor3 = Color3.new(1, 1, 1)
 	box.Font = Enum.Font.Gotham
@@ -312,20 +337,40 @@ bossSelectBtn.MouseButton1Click:Connect(function()
 	saveConfig()
 end)
 
-addToggle(pageBoss, "Авто-сбор сундуков", 72, "autoChest")
+addToggle(pageBoss, "Сбор сундуков по карте", 72, "autoChest")
 
--- Вкладка 3
-addToggle(pageFruit, "Поиск фруктов + Hop", 4, "fruitFinder")
-addToggle(pageFruit, "Выбрасывать дубликаты", 38, "dropDuplicates")
+-- Вкладка 3 (Фрукты + Авто-смена сервера раз в 2 мин)
+addToggle(pageFruit, "Поиск фруктов по карте", 4, "fruitFinder")
+
+local rarityBtn = Instance.new("TextButton")
+rarityBtn.Size = UDim2.new(1, -10, 0, 28)
+rarityBtn.Position = UDim2.new(0, 5, 0, 38)
+rarityBtn.BackgroundColor3 = Color3.fromRGB(85, 65, 130)
+rarityBtn.TextColor3 = Color3.new(1, 1, 1)
+rarityBtn.Font = Enum.Font.Gotham
+rarityBtn.TextSize = 12
+rarityBtn.Text = "Мин. редкость: " .. config.minRarity
+rarityBtn.Parent = pageFruit
+
+rarityBtn.MouseButton1Click:Connect(function()
+	local idx = table.find(RarityOrder, config.minRarity) or 1
+	config.minRarity = RarityOrder[(idx % #RarityOrder) + 1]
+	rarityBtn.Text = "Мин. редкость: " .. config.minRarity
+	saveConfig()
+end)
+
+addToggle(pageFruit, "Выбрасывать дубликаты", 72, "dropDuplicates")
+addToggle(pageFruit, "Авто-hop раз в 2 мин", 106, "autoServerHop")
+addNumberInput(pageFruit, "Интервал hop (сек):", 140, "hopInterval", 15, 600)
 
 local hopNowBtn = Instance.new("TextButton")
 hopNowBtn.Size = UDim2.new(1, -10, 0, 28)
-hopNowBtn.Position = UDim2.new(0, 5, 0, 72)
+hopNowBtn.Position = UDim2.new(0, 5, 0, 174)
 hopNowBtn.BackgroundColor3 = Color3.fromRGB(45, 115, 190)
 hopNowBtn.TextColor3 = Color3.new(1, 1, 1)
 hopNowBtn.Font = Enum.Font.Gotham
 hopNowBtn.TextSize = 12
-hopNowBtn.Text = "Сменить сервер (мин. игроков)"
+hopNowBtn.Text = "Сменить сервер сейчас"
 hopNowBtn.Parent = pageFruit
 
 -- Вкладка 4
@@ -414,6 +459,27 @@ local function moveToCFrame(targetCF, stopCondition)
 	if bv then bv:Destroy() end
 end
 
+local function flyAcrossMap(targetCF, stopCondition)
+	local char = lp.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp then return end
+
+	local dist = (hrp.Position - targetCF.Position).Magnitude
+	if dist > 220 then
+		local highPos = Vector3.new(hrp.Position.X, math.max(hrp.Position.Y, targetCF.Position.Y) + 90, hrp.Position.Z)
+		moveToCFrame(CFrame.new(highPos), stopCondition)
+		if stopCondition and stopCondition() then return end
+
+		hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+		if not hrp then return end
+		local aboveTarget = CFrame.new(targetCF.Position.X, targetCF.Position.Y + 90, targetCF.Position.Z)
+		moveToCFrame(aboveTarget, stopCondition)
+		if stopCondition and stopCondition() then return end
+	end
+
+	moveToCFrame(targetCF, stopCondition)
+end
+
 local function equipWeapon()
 	local char = lp.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -441,15 +507,53 @@ local function doAttack()
 end
 
 -- ============ ФРУКТЫ И HOP ============
-local function isFruit(t)
-	return t and t:IsA("Tool") and t:FindFirstChild("Handle") ~= nil and t.Name:lower():find("fruit") ~= nil
+local function getFruitName(obj)
+	local raw = obj:GetAttribute("OriginalName") or obj.Name or ""
+	return tostring(raw)
+end
+
+local function getFruitRarityRank(name)
+	local clean = name:lower():gsub("fruit", ""):gsub("%s+", "")
+	for key, rank in pairs(FruitRarityMap) do
+		if clean:find(key, 1, true) then
+			return rank
+		end
+	end
+	return 1
+end
+
+local function meetsRarityFilter(name)
+	local minRank = RarityRank[config.minRarity] or 1
+	return getFruitRarityRank(name) >= minRank
+end
+
+local function isFruit(obj)
+	if not obj or not obj:IsA("Tool") then return false end
+	if not obj:FindFirstChild("Handle") then return false end
+	local nameLower = obj.Name:lower()
+	local origLower = tostring(obj:GetAttribute("OriginalName") or ""):lower()
+	return nameLower:find("fruit") ~= nil or origLower:find("fruit") ~= nil
 end
 
 local function findFruit()
-	for _, v in ipairs(workspace:GetChildren()) do
-		if isFruit(v) then return v end
+	local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+	local bestFruit = nil
+	local bestDist = math.huge
+
+	for _, v in ipairs(workspace:GetDescendants()) do
+		if isFruit(v) and meetsRarityFilter(getFruitName(v)) then
+			local handle = v:FindFirstChild("Handle")
+			if handle and handle:IsA("BasePart") then
+				local d = hrp and (hrp.Position - handle.Position).Magnitude or 0
+				if d < bestDist then
+					bestDist = d
+					bestFruit = v
+				end
+			end
+		end
 	end
-	return nil
+
+	return bestFruit
 end
 
 local function getStoredFruits()
@@ -475,13 +579,13 @@ local function handleFruits()
 
 	for _, tool in ipairs(lp.Backpack:GetChildren()) do
 		if isFruit(tool) then
-			local name = tool:GetAttribute("OriginalName") or tool.Name
-			local key = tostring(name):lower()
+			local name = getFruitName(tool)
+			local key = name:lower()
 			local duplicate = seen[key] or stored[key]
 			seen[key] = true
 
 			if duplicate and config.dropDuplicates then
-				status.Text = "Выброс дубликата: " .. tostring(name)
+				status.Text = "Выброс дубликата: " .. name
 				pcall(function()
 					if hum then hum:EquipTool(tool) task.wait(0.25) end
 					tool.Parent = workspace
@@ -496,9 +600,12 @@ local function handleFruits()
 end
 
 local hopping = false
+local lastHopTime = tick()
+
 local function hopLowestPlayers()
 	if hopping then return end
 	hopping = true
+	lastHopTime = tick()
 
 	pcall(function()
 		if queue_on_teleport then
@@ -617,28 +724,76 @@ local function findBoss()
 	return nil
 end
 
+local collectedChests = {}
+
+local function isChestReady(obj)
+	if not obj or not obj.Parent then return false end
+	if collectedChests[obj] and (tick() - collectedChests[obj]) < 45 then
+		return false
+	end
+
+	local part = nil
+	if obj:IsA("BasePart") then
+		part = obj
+	elseif obj:IsA("Model") then
+		part = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+	end
+
+	if not part then return false end
+	if part.Transparency >= 1 then return false end
+	if not part:FindFirstChildOfClass("TouchTransmitter") and not obj:FindFirstChildWhichIsA("TouchTransmitter", true) then
+		return false
+	end
+
+	return true, part
+end
+
 local function findChest()
+	local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+	local bestChest = nil
+	local bestPart = nil
+	local bestDist = math.huge
+
 	for _, obj in ipairs(workspace:GetDescendants()) do
-		if obj:IsA("BasePart") and (obj.Name == "Chest1" or obj.Name == "Chest2" or obj.Name == "Chest3") then
-			return obj
+		local n = obj.Name
+		if n == "Chest1" or n == "Chest2" or n == "Chest3" or n:find("Chest") then
+			local ready, part = isChestReady(obj)
+			if ready and part then
+				local d = hrp and (hrp.Position - part.Position).Magnitude or 0
+				if d < bestDist then
+					bestDist = d
+					bestChest = obj
+					bestPart = part
+				end
+			end
 		end
 	end
-	return nil
+
+	return bestChest, bestPart
 end
 
 -- ============ ОСНОВНОЙ ЦИКЛ ============
 while true do
 	task.wait(0.15)
 
-	-- 1. Поиск фруктов
+	-- Авто-перезаход на сервер по таймеру (по умолчанию каждые 120 сек = 2 мин)
+	if config.autoServerHop and (tick() - lastHopTime) >= config.hopInterval then
+		status.Text = "Таймер hop (" .. tostring(config.hopInterval) .. "с)..."
+		hopLowestPlayers()
+		task.wait(5)
+		continue
+	end
+
+	-- 1. Поиск фруктов по всей карте
 	if config.fruitFinder then
 		local fruit = findFruit()
 		if fruit and fruit:FindFirstChild("Handle") then
-			status.Text = "Полёт к фрукту: " .. fruit.Name
-			moveToCFrame(fruit.Handle.CFrame, function()
-				return not config.fruitFinder or fruit.Parent ~= workspace
+			local fName = getFruitName(fruit)
+			status.Text = "Полёт к фрукту: " .. fName
+			flyAcrossMap(fruit.Handle.CFrame, function()
+				return not config.fruitFinder or not fruit.Parent or not fruit:FindFirstChild("Handle")
 			end)
-			if fruit.Parent == workspace and fruit:FindFirstChild("Handle") and lp.Character and lp.Character:FindFirstChild("HumanoidRootPart") then
+			if fruit.Parent and fruit:FindFirstChild("Handle") and lp.Character and lp.Character:FindFirstChild("HumanoidRootPart") then
 				pcall(function()
 					lp.Character.HumanoidRootPart.CFrame = fruit.Handle.CFrame
 					if firetouchinterest then
@@ -652,9 +807,12 @@ while true do
 			handleFruits()
 			continue
 		elseif not config.autoFarmLevel and not config.autoFarmBoss and not config.autoChest then
-			status.Text = "Фруктов нет, поиск сервера..."
-			hopLowestPlayers()
-			task.wait(5)
+			local left = math.max(0, math.ceil(config.hopInterval - (tick() - lastHopTime)))
+			if config.autoServerHop then
+				status.Text = "Фруктов нет (" .. config.minRarity .. "+). Hop через " .. tostring(left) .. "с"
+			else
+				status.Text = "Фруктов нет (" .. config.minRarity .. "+). Авто-hop ВЫКЛ"
+			end
 			continue
 		end
 	end
@@ -712,25 +870,26 @@ while true do
 		continue
 	end
 
-	-- 4. Авто-сбор сундуков
+	-- 4. Авто-сбор сундуков по всей карте
 	if config.autoChest then
-		local chest = findChest()
-		if chest then
+		local chest, chestPart = findChest()
+		if chest and chestPart then
 			status.Text = "Сбор сундука: " .. chest.Name
-			moveToCFrame(chest.CFrame, function()
-				return not config.autoChest or not chest.Parent
+			flyAcrossMap(chestPart.CFrame, function()
+				return not config.autoChest or not chest.Parent or not chestPart.Parent or chestPart.Transparency >= 1
 			end)
-			if chest.Parent and lp.Character and lp.Character:FindFirstChild("HumanoidRootPart") then
+			if chest.Parent and chestPart.Parent and lp.Character and lp.Character:FindFirstChild("HumanoidRootPart") then
 				pcall(function()
-					lp.Character.HumanoidRootPart.CFrame = chest.CFrame
+					lp.Character.HumanoidRootPart.CFrame = chestPart.CFrame
 					if firetouchinterest then
-						firetouchinterest(lp.Character.HumanoidRootPart, chest, 0)
+						firetouchinterest(lp.Character.HumanoidRootPart, chestPart, 0)
 						task.wait(0.1)
-						firetouchinterest(lp.Character.HumanoidRootPart, chest, 1)
+						firetouchinterest(lp.Character.HumanoidRootPart, chestPart, 1)
 					end
 				end)
+				collectedChests[chest] = tick()
 			end
-			task.wait(0.3)
+			task.wait(0.25)
 			continue
 		end
 	end
