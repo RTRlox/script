@@ -11,7 +11,7 @@ local SPEED = 250
 local TEAM = "Pirates"
 local DROP_DUPLICATES = true
 
-repeat task.wait() until game:IsLoaded() and lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+repeat task.wait() until game:IsLoaded()
 
 -- состояние (сохраняется между серверами)
 local STATE_FILE = "ff_state.json"
@@ -168,7 +168,9 @@ end
 -- смена сервера
 local function hop()
     pcall(function()
-        queue_on_teleport("local S=[==[" .. getgenv().FF_SRC .. "]==] getgenv().FF_SRC=S loadstring(S)()")
+
+    queue_on_teleport('loadstring(game:HttpGet("https://raw.githubusercontent.com/RTRlox/script/main/fruit.lua"))()')
+end)
     end)
     local cursor = ""
     for _ = 1, 5 do
