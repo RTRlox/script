@@ -4,17 +4,29 @@ local HttpService = game:GetService("HttpService")
 local TeleportService = game:GetService("TeleportService")
 local RunService = game:GetService("RunService")
 local RS = game:GetService("ReplicatedStorage")
+local VIM = game:GetService("VirtualInputManager")
 local lp = Players.LocalPlayer
 
 repeat task.wait() until game:IsLoaded()
 
-local STATE_FILE = "ff_state.json"
+local CONFIG_FILE = "ff_hub_config.json"
 local VISITED_FILE = "ff_visited.json"
-local CONFIG_FILE = "ff_config.json"
 local SCRIPT_URL = "https://raw.githubusercontent.com/RTRlox/script/main/fruit.lua"
 
 local config = {
-	speed = 250,
+	fruitFinder = true,
+	autoFarmLevel = false,
+	autoQuest = true,
+	autoFarmBoss = false,
+	selectedBoss = "All",
+	autoChest = false,
+
+	speed = 260,
+	farmOffsetY = 18,
+	weaponType = "Melee",
+	autoClick = true,
+	autoHaki = true,
+
 	team = "Pirates",
 	dropDuplicates = true,
 	flyTimeout = 60,
@@ -26,23 +38,10 @@ pcall(function()
 	if isfile(CONFIG_FILE) then
 		local decoded = HttpService:JSONDecode(readfile(CONFIG_FILE))
 		if type(decoded) == "table" then
-			if type(decoded.speed) == "number" and decoded.speed >= 20 then
-				config.speed = decoded.speed
-			end
-			if decoded.team == "Pirates" or decoded.team == "Marines" then
-				config.team = decoded.team
-			end
-			if type(decoded.dropDuplicates) == "boolean" then
-				config.dropDuplicates = decoded.dropDuplicates
-			end
-			if type(decoded.flyTimeout) == "number" and decoded.flyTimeout >= 5 then
-				config.flyTimeout = decoded.flyTimeout
-			end
-			if type(decoded.hopWait) == "number" and decoded.hopWait >= 2 then
-				config.hopWait = decoded.hopWait
-			end
-			if type(decoded.maxPages) == "number" and decoded.maxPages >= 1 then
-				config.maxPages = math.clamp(math.floor(decoded.maxPages), 1, 20)
+			for k, v in pairs(decoded) do
+				if type(config[k]) == type(v) then
+					config[k] = v
+				end
 			end
 		end
 	end
@@ -54,23 +53,26 @@ local function saveConfig()
 	end)
 end
 
-getgenv().FF_ON = true
-pcall(function()
-	if isfile(STATE_FILE) then
-		local data = HttpService:JSONDecode(readfile(STATE_FILE))
-		if type(data) == "table" and type(data.on) == "boolean" then
-			getgenv().FF_ON = data.on
-		end
-	end
-end)
+local QuestTable = {
+	{ minLvl = 1,   maxLvl = 9,   quest = "BanditQuest1", level = 1, mob = "Bandit",       questPos = Vector3.new(1059, 16, 1549),   mobPos = Vector3.new(1145, 17, 1634) },
+	{ minLvl = 10,  maxLvl = 14,  quest = "JungleQuest",  level = 1, mob = "Monkey",       questPos = Vector3.new(-1598, 37, 153),   mobPos = Vector3.new(-1448, 50, 63) },
+	{ minLvl = 15,  maxLvl = 29,  quest = "JungleQuest",  level = 2, mob = "Gorilla",      questPos = Vector3.new(-1598, 37, 153),   mobPos = Vector3.new(-1142, 40, -515) },
+	{ minLvl = 30,  maxLvl = 39,  quest = "BuggyQuest1",  level = 1, mob = "Pirate",       questPos = Vector3.new(-1140, 5, 3828),   mobPos = Vector3.new(-1219, 5, 3915) },
+	{ minLvl = 40,  maxLvl = 59,  quest = "BuggyQuest1",  level = 2, mob = "Brute",        questPos = Vector3.new(-1140, 5, 3828),   mobPos = Vector3.new(-1146, 15, 4350) },
+	{ minLvl = 60,  maxLvl = 74,  quest = "DesertQuest",  level = 1, mob = "Desert Bandit",questPos = Vector3.new(897, 7, 4388),     mobPos = Vector3.new(932, 7, 4484) },
+	{ minLvl = 75,  maxLvl = 89,  quest = "DesertQuest",  level = 2, mob = "Desert Officer",questPos = Vector3.new(897, 7, 4388),    mobPos = Vector3.new(1572, 10, 4373) },
+	{ minLvl = 90,  maxLvl = 99,  quest = "SnowQuest",    level = 1, mob = "Snow Bandit",  questPos = Vector3.new(1386, 87, -1297),  mobPos = Vector3.new(1354, 87, -1393) },
+	{ minLvl = 100, maxLvl = 119, quest = "SnowQuest",    level = 2, mob = "Snowman",      questPos = Vector3.new(1386, 87, -1297),  mobPos = Vector3.new(1189, 105, -1410) },
+	{ minLvl = 120, maxLvl = 9999,quest = "MarineQuest2", level = 1, mob = "Chief Petty Officer", questPos = Vector3.new(-5035, 29, 4324), mobPos = Vector3.new(-4855, 23, 4308) }
+}
 
-local function saveState()
-	pcall(function()
-		writefile(STATE_FILE, HttpService:JSONEncode({ on = getgenv().FF_ON }))
-	end)
-end
+local BossList = {
+	"All", "The Gorilla King", "Bobby", "The Saw", "Yeti", "Mob Leader",
+	"Vice Admiral", "Warden", "Chief Warden", "Swan", "Magma Admiral",
+	"Fishman Lord", "Wysper", "Thunder God", "Cyborg", "Saber Expert"
+}
 
--- GUI
+-- ================= GUI =================
 local guiParent
 pcall(function() guiParent = gethui and gethui() end)
 if not guiParent then
@@ -78,233 +80,309 @@ if not guiParent then
 	guiParent = ok and game:GetService("CoreGui") or lp:WaitForChild("PlayerGui")
 end
 pcall(function()
-	local old = guiParent:FindFirstChild("FruitFinderGUI")
+	local old = guiParent:FindFirstChild("BloxHubGUI")
 	if old then old:Destroy() end
 end)
 
 local gui = Instance.new("ScreenGui")
-gui.Name = "FruitFinderGUI"
+gui.Name = "BloxHubGUI"
 gui.ResetOnSpawn = false
 gui.Parent = guiParent
 
-local btn = Instance.new("TextButton")
-btn.Size = UDim2.new(0, 170, 0, 36)
-btn.Position = UDim2.new(0, 10, 0.35, 0)
-btn.TextColor3 = Color3.new(1, 1, 1)
-btn.Parent = gui
+local main = Instance.new("Frame")
+main.Size = UDim2.new(0, 390, 0, 310)
+main.Position = UDim2.new(0, 20, 0.3, 0)
+main.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
+main.BorderSizePixel = 0
+main.Active = true
+main.Draggable = true
+main.Parent = gui
 
-local cfgBtn = Instance.new("TextButton")
-cfgBtn.Size = UDim2.new(0, 170, 0, 30)
-cfgBtn.Position = UDim2.new(0, 10, 0.35, 40)
-cfgBtn.BackgroundColor3 = Color3.fromRGB(45, 50, 65)
-cfgBtn.TextColor3 = Color3.new(1, 1, 1)
-cfgBtn.Text = "Настройки"
-cfgBtn.Parent = gui
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 8)
+corner.Parent = main
+
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 34)
+header.BackgroundColor3 = Color3.fromRGB(28, 32, 42)
+header.BorderSizePixel = 0
+header.Parent = main
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -80, 1, 0)
+title.Position = UDim2.new(0, 12, 0, 0)
+title.BackgroundTransparency = 1
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.TextColor3 = Color3.fromRGB(235, 240, 255)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.Text = "Blox Fruits Hub"
+title.Parent = header
+
+local minBtn = Instance.new("TextButton")
+minBtn.Size = UDim2.new(0, 28, 0, 24)
+minBtn.Position = UDim2.new(1, -34, 0, 5)
+minBtn.BackgroundColor3 = Color3.fromRGB(45, 50, 65)
+minBtn.TextColor3 = Color3.new(1, 1, 1)
+minBtn.Font = Enum.Font.GothamBold
+minBtn.TextSize = 14
+minBtn.Text = "-"
+minBtn.Parent = header
 
 local status = Instance.new("TextLabel")
-status.Size = UDim2.new(0, 170, 0, 24)
-status.Position = UDim2.new(0, 10, 0.35, 74)
-status.BackgroundTransparency = 0.35
-status.BackgroundColor3 = Color3.new(0, 0, 0)
-status.TextColor3 = Color3.new(1, 1, 1)
-status.Text = "Запуск..."
-status.Parent = gui
+status.Size = UDim2.new(1, -20, 0, 22)
+status.Position = UDim2.new(0, 10, 1, -28)
+status.BackgroundColor3 = Color3.fromRGB(14, 16, 20)
+status.TextColor3 = Color3.fromRGB(130, 210, 255)
+status.Font = Enum.Font.Gotham
+status.TextSize = 12
+status.Text = "Статус: Запуск"
+status.Parent = main
 
-local panel = Instance.new("Frame")
-panel.Size = UDim2.new(0, 240, 0, 278)
-panel.Position = UDim2.new(0, 190, 0.35, 0)
-panel.BackgroundColor3 = Color3.fromRGB(25, 28, 36)
-panel.BorderSizePixel = 0
-panel.Visible = false
-panel.Parent = gui
+local tabBar = Instance.new("Frame")
+tabBar.Size = UDim2.new(0, 105, 1, -72)
+tabBar.Position = UDim2.new(0, 8, 0, 40)
+tabBar.BackgroundColor3 = Color3.fromRGB(25, 28, 36)
+tabBar.BorderSizePixel = 0
+tabBar.Parent = main
 
-local function makeLabel(text, y)
+local contentHolder = Instance.new("Frame")
+contentHolder.Size = UDim2.new(1, -126, 1, -72)
+contentHolder.Position = UDim2.new(0, 118, 0, 40)
+contentHolder.BackgroundColor3 = Color3.fromRGB(25, 28, 36)
+contentHolder.BorderSizePixel = 0
+contentHolder.Parent = main
+
+local minimized = false
+minBtn.MouseButton1Click:Connect(function()
+	minimized = not minimized
+	tabBar.Visible = not minimized
+	contentHolder.Visible = not minimized
+	status.Visible = not minimized
+	main.Size = minimized and UDim2.new(0, 220, 0, 34) or UDim2.new(0, 390, 0, 310)
+	minBtn.Text = minimized and "+" or "-"
+end)
+
+local tabs = {}
+local tabButtons = {}
+
+local function createTab(name, order)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, -10, 0, 30)
+	btn.Position = UDim2.new(0, 5, 0, 6 + (order - 1) * 35)
+	btn.BackgroundColor3 = Color3.fromRGB(35, 40, 52)
+	btn.TextColor3 = Color3.new(1, 1, 1)
+	btn.Font = Enum.Font.GothamSemibold
+	btn.TextSize = 12
+	btn.Text = name
+	btn.Parent = tabBar
+
+	local page = Instance.new("ScrollingFrame")
+	page.Size = UDim2.new(1, -10, 1, -10)
+	page.Position = UDim2.new(0, 5, 0, 5)
+	page.BackgroundTransparency = 1
+	page.BorderSizePixel = 0
+	page.ScrollBarThickness = 4
+	page.CanvasSize = UDim2.new(0, 0, 0, 320)
+	page.Visible = (order == 1)
+	page.Parent = contentHolder
+
+	tabs[name] = page
+	tabButtons[name] = btn
+
+	btn.MouseButton1Click:Connect(function()
+		for k, p in pairs(tabs) do
+			p.Visible = (k == name)
+			tabButtons[k].BackgroundColor3 = (k == name) and Color3.fromRGB(50, 115, 200) or Color3.fromRGB(35, 40, 52)
+		end
+	end)
+
+	if order == 1 then
+		btn.BackgroundColor3 = Color3.fromRGB(50, 115, 200)
+	end
+	return page
+end
+
+local function addToggle(parent, text, y, configKey, onChange)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, -10, 0, 28)
+	btn.Position = UDim2.new(0, 5, 0, y)
+	btn.Font = Enum.Font.Gotham
+	btn.TextSize = 12
+	btn.TextColor3 = Color3.new(1, 1, 1)
+	btn.Parent = parent
+
+	local function refresh()
+		local state = config[configKey]
+		btn.Text = text .. ": " .. (state and "ВКЛ" or "ВЫКЛ")
+		btn.BackgroundColor3 = state and Color3.fromRGB(40, 155, 75) or Color3.fromRGB(145, 45, 45)
+	end
+	refresh()
+
+	btn.MouseButton1Click:Connect(function()
+		config[configKey] = not config[configKey]
+		saveConfig()
+		refresh()
+		if onChange then onChange(config[configKey]) end
+	end)
+	return btn
+end
+
+local function addNumberInput(parent, labelText, y, configKey, minVal, maxVal)
 	local lbl = Instance.new("TextLabel")
-	lbl.Size = UDim2.new(0, 120, 0, 24)
-	lbl.Position = UDim2.new(0, 10, 0, y)
+	lbl.Size = UDim2.new(0.6, 0, 0, 26)
+	lbl.Position = UDim2.new(0, 6, 0, y)
 	lbl.BackgroundTransparency = 1
 	lbl.TextXAlignment = Enum.TextXAlignment.Left
 	lbl.TextColor3 = Color3.new(1, 1, 1)
-	lbl.TextSize = 13
-	lbl.Text = text
-	lbl.Parent = panel
-	return lbl
-end
+	lbl.Font = Enum.Font.Gotham
+	lbl.TextSize = 12
+	lbl.Text = labelText
+	lbl.Parent = parent
 
-local function makeBox(defaultVal, y)
 	local box = Instance.new("TextBox")
-	box.Size = UDim2.new(0, 90, 0, 24)
-	box.Position = UDim2.new(0, 140, 0, y)
-	box.BackgroundColor3 = Color3.fromRGB(40, 45, 58)
+	box.Size = UDim2.new(0.35, -8, 0, 26)
+	box.Position = UDim2.new(0.65, 0, 0, y)
+	box.BackgroundColor3 = Color3.fromRGB(38, 43, 56)
 	box.TextColor3 = Color3.new(1, 1, 1)
-	box.TextSize = 13
+	box.Font = Enum.Font.Gotham
+	box.TextSize = 12
 	box.ClearTextOnFocus = false
-	box.Text = tostring(defaultVal)
-	box.Parent = panel
-	return box
+	box.Text = tostring(config[configKey])
+	box.Parent = parent
+
+	box.FocusLost:Connect(function()
+		local n = tonumber(box.Text)
+		if n then
+			config[configKey] = math.clamp(n, minVal, maxVal)
+			saveConfig()
+		end
+		box.Text = tostring(config[configKey])
+	end)
 end
 
-makeLabel("Скорость:", 10)
-local speedBox = makeBox(config.speed, 10)
+local pageFarm = createTab("Авто-фарм", 1)
+local pageBoss = createTab("Боссы / Луты", 2)
+local pageFruit = createTab("Фрукты", 3)
+local pageSettings = createTab("Настройки", 4)
 
-makeLabel("Таймаут (с):", 40)
-local timeoutBox = makeBox(config.flyTimeout, 40)
+-- Вкладка 1
+addToggle(pageFarm, "Фарм уровней", 4, "autoFarmLevel")
+addToggle(pageFarm, "Авто-квесты", 38, "autoQuest")
+addToggle(pageFarm, "Авто-клик (атака)", 72, "autoClick")
+addToggle(pageFarm, "Авто-Хаки (Buso)", 106, "autoHaki")
 
-makeLabel("Ожидание hop (с):", 70)
-local hopWaitBox = makeBox(config.hopWait, 70)
+local weaponBtn = Instance.new("TextButton")
+weaponBtn.Size = UDim2.new(1, -10, 0, 28)
+weaponBtn.Position = UDim2.new(0, 5, 0, 140)
+weaponBtn.BackgroundColor3 = Color3.fromRGB(55, 70, 105)
+weaponBtn.TextColor3 = Color3.new(1, 1, 1)
+weaponBtn.Font = Enum.Font.Gotham
+weaponBtn.TextSize = 12
+weaponBtn.Text = "Оружие: " .. config.weaponType
+weaponBtn.Parent = pageFarm
 
-makeLabel("Страниц поиска:", 100)
-local pagesBox = makeBox(config.maxPages, 100)
-
-makeLabel("Команда:", 130)
-local teamBtn = Instance.new("TextButton")
-teamBtn.Size = UDim2.new(0, 90, 0, 24)
-teamBtn.Position = UDim2.new(0, 140, 0, 130)
-teamBtn.BackgroundColor3 = Color3.fromRGB(55, 65, 85)
-teamBtn.TextColor3 = Color3.new(1, 1, 1)
-teamBtn.TextSize = 13
-teamBtn.Text = config.team
-teamBtn.Parent = panel
-
-makeLabel("Дубликаты:", 160)
-local dropBtn = Instance.new("TextButton")
-dropBtn.Size = UDim2.new(0, 90, 0, 24)
-dropBtn.Position = UDim2.new(0, 140, 0, 160)
-dropBtn.TextColor3 = Color3.new(1, 1, 1)
-dropBtn.TextSize = 13
-dropBtn.Parent = panel
-
-local function refreshDropBtn()
-	dropBtn.Text = config.dropDuplicates and "Выбрасывать" or "Оставлять"
-	dropBtn.BackgroundColor3 = config.dropDuplicates and Color3.fromRGB(140, 60, 60) or Color3.fromRGB(60, 120, 80)
-end
-refreshDropBtn()
-
-local saveBtn = Instance.new("TextButton")
-saveBtn.Size = UDim2.new(0, 220, 0, 30)
-saveBtn.Position = UDim2.new(0, 10, 0, 198)
-saveBtn.BackgroundColor3 = Color3.fromRGB(45, 135, 210)
-saveBtn.TextColor3 = Color3.new(1, 1, 1)
-saveBtn.TextSize = 13
-saveBtn.Text = "Сохранить настройки"
-saveBtn.Parent = panel
-
-local noteLbl = Instance.new("TextLabel")
-noteLbl.Size = UDim2.new(0, 220, 0, 34)
-noteLbl.Position = UDim2.new(0, 10, 0, 234)
-noteLbl.BackgroundTransparency = 1
-noteLbl.TextColor3 = Color3.fromRGB(180, 190, 210)
-noteLbl.TextSize = 11
-noteLbl.TextWrapped = true
-noteLbl.Text = "Автопереход на сервер с наименьшим числом игроков"
-noteLbl.Parent = panel
-
-cfgBtn.MouseButton1Click:Connect(function()
-	panel.Visible = not panel.Visible
+local weaponOrder = { "Melee", "Sword", "Blox Fruit" }
+weaponBtn.MouseButton1Click:Connect(function()
+	local idx = table.find(weaponOrder, config.weaponType) or 1
+	config.weaponType = weaponOrder[(idx % #weaponOrder) + 1]
+	weaponBtn.Text = "Оружие: " .. config.weaponType
+	saveConfig()
 end)
+
+addNumberInput(pageFarm, "Высота над мобом:", 176, "farmOffsetY", 5, 45)
+
+-- Вкладка 2
+addToggle(pageBoss, "Фарм боссов", 4, "autoFarmBoss")
+
+local bossSelectBtn = Instance.new("TextButton")
+bossSelectBtn.Size = UDim2.new(1, -10, 0, 28)
+bossSelectBtn.Position = UDim2.new(0, 5, 0, 38)
+bossSelectBtn.BackgroundColor3 = Color3.fromRGB(55, 70, 105)
+bossSelectBtn.TextColor3 = Color3.new(1, 1, 1)
+bossSelectBtn.Font = Enum.Font.Gotham
+bossSelectBtn.TextSize = 12
+bossSelectBtn.Text = "Цель: " .. config.selectedBoss
+bossSelectBtn.Parent = pageBoss
+
+bossSelectBtn.MouseButton1Click:Connect(function()
+	local idx = table.find(BossList, config.selectedBoss) or 1
+	config.selectedBoss = BossList[(idx % #BossList) + 1]
+	bossSelectBtn.Text = "Цель: " .. config.selectedBoss
+	saveConfig()
+end)
+
+addToggle(pageBoss, "Авто-сбор сундуков", 72, "autoChest")
+
+-- Вкладка 3
+addToggle(pageFruit, "Поиск фруктов + Hop", 4, "fruitFinder")
+addToggle(pageFruit, "Выбрасывать дубликаты", 38, "dropDuplicates")
+
+local hopNowBtn = Instance.new("TextButton")
+hopNowBtn.Size = UDim2.new(1, -10, 0, 28)
+hopNowBtn.Position = UDim2.new(0, 5, 0, 72)
+hopNowBtn.BackgroundColor3 = Color3.fromRGB(45, 115, 190)
+hopNowBtn.TextColor3 = Color3.new(1, 1, 1)
+hopNowBtn.Font = Enum.Font.Gotham
+hopNowBtn.TextSize = 12
+hopNowBtn.Text = "Сменить сервер (мин. игроков)"
+hopNowBtn.Parent = pageFruit
+
+-- Вкладка 4
+addNumberInput(pageSettings, "Скорость полёта:", 4, "speed", 50, 450)
+addNumberInput(pageSettings, "Таймаут полёта (с):", 36, "flyTimeout", 10, 180)
+addNumberInput(pageSettings, "Ожидание hop (с):", 68, "hopWait", 3, 30)
+addNumberInput(pageSettings, "Страниц поиска:", 100, "maxPages", 1, 15)
+
+local teamBtn = Instance.new("TextButton")
+teamBtn.Size = UDim2.new(1, -10, 0, 28)
+teamBtn.Position = UDim2.new(0, 5, 0, 136)
+teamBtn.BackgroundColor3 = Color3.fromRGB(55, 70, 105)
+teamBtn.TextColor3 = Color3.new(1, 1, 1)
+teamBtn.Font = Enum.Font.Gotham
+teamBtn.TextSize = 12
+teamBtn.Text = "Команда: " .. config.team
+teamBtn.Parent = pageSettings
 
 teamBtn.MouseButton1Click:Connect(function()
 	config.team = (config.team == "Pirates") and "Marines" or "Pirates"
-	teamBtn.Text = config.team
-end)
-
-dropBtn.MouseButton1Click:Connect(function()
-	config.dropDuplicates = not config.dropDuplicates
-	refreshDropBtn()
-end)
-
-saveBtn.MouseButton1Click:Connect(function()
-	local sp = tonumber(speedBox.Text)
-	local to = tonumber(timeoutBox.Text)
-	local hw = tonumber(hopWaitBox.Text)
-	local pg = tonumber(pagesBox.Text)
-
-	if sp and sp >= 20 then config.speed = sp end
-	if to and to >= 5 then config.flyTimeout = to end
-	if hw and hw >= 2 then config.hopWait = hw end
-	if pg and pg >= 1 then config.maxPages = math.clamp(math.floor(pg), 1, 20) end
-
-	speedBox.Text = tostring(config.speed)
-	timeoutBox.Text = tostring(config.flyTimeout)
-	hopWaitBox.Text = tostring(config.hopWait)
-	pagesBox.Text = tostring(config.maxPages)
-	teamBtn.Text = config.team
-	refreshDropBtn()
-
+	teamBtn.Text = "Команда: " .. config.team
 	saveConfig()
-	saveBtn.Text = "Сохранено!"
-	task.delay(1.2, function()
-		if saveBtn then saveBtn.Text = "Сохранить настройки" end
-	end)
 end)
 
-local function refreshBtn()
-	btn.Text = "Fruit Finder: " .. (getgenv().FF_ON and "ON" or "OFF")
-	btn.BackgroundColor3 = getgenv().FF_ON and Color3.fromRGB(40, 170, 80) or Color3.fromRGB(170, 40, 40)
-end
-refreshBtn()
-
-btn.MouseButton1Click:Connect(function()
-	getgenv().FF_ON = not getgenv().FF_ON
-	saveState()
-	refreshBtn()
-end)
-
--- выбор команды
-status.Text = "Выбор команды..."
+-- ============ ПОДГОТОВКА ============
+status.Text = "Статус: Выбор команды..."
 pcall(function()
 	if not lp.Team or lp.Team.Name == "Neutral" then
 		RS.Remotes.CommF_:InvokeServer("SetTeam", config.team)
 	end
 end)
-task.wait(4)
+task.wait(2)
 repeat task.wait() until lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
 
--- посещенные серверы
 local visited = {}
 pcall(function()
 	if isfile(VISITED_FILE) then
 		local decoded = HttpService:JSONDecode(readfile(VISITED_FILE))
-		if type(decoded) == "table" then
-			visited = decoded
-		end
+		if type(decoded) == "table" then visited = decoded end
 	end
 end)
 
 local function saveVisited()
-	pcall(function()
-		writefile(VISITED_FILE, HttpService:JSONEncode(visited))
-	end)
+	pcall(function() writefile(VISITED_FILE, HttpService:JSONEncode(visited)) end)
 end
 
 local now = os.time()
 visited[game.JobId] = now
 for id, t in pairs(visited) do
-	if type(t) ~= "number" or (now - t) > 3600 then
-		visited[id] = nil
-	end
+	if type(t) ~= "number" or (now - t) > 3600 then visited[id] = nil end
 end
 saveVisited()
 
-local function isFruit(t)
-	return t and t:IsA("Tool") and t:FindFirstChild("Handle") ~= nil and t.Name:lower():find("fruit") ~= nil
-end
-
-local function findFruit()
-	for _, v in ipairs(workspace:GetChildren()) do
-		if isFruit(v) then
-			return v
-		end
-	end
-	return nil
-end
-
--- полет
-local function flyTo(fruit)
+local function moveToCFrame(targetCF, stopCondition)
 	local char = lp.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	local handle = fruit and fruit:FindFirstChild("Handle")
-	if not hrp or not handle then return end
+	if not hrp then return end
 
 	local bv = Instance.new("BodyVelocity")
 	bv.Velocity = Vector3.zero
@@ -314,45 +392,67 @@ local function flyTo(fruit)
 	local noclip = RunService.Stepped:Connect(function()
 		if not char then return end
 		for _, p in ipairs(char:GetDescendants()) do
-			if p:IsA("BasePart") then
-				p.CanCollide = false
-			end
+			if p:IsA("BasePart") then p.CanCollide = false end
 		end
 	end)
 
-	local dist = (hrp.Position - handle.Position).Magnitude
+	local dist = (hrp.Position - targetCF.Position).Magnitude
 	local duration = math.max(dist / math.max(config.speed, 1), 0.05)
-	local tween = TS:Create(hrp, TweenInfo.new(duration, Enum.EasingStyle.Linear), { CFrame = handle.CFrame })
+	local tween = TS:Create(hrp, TweenInfo.new(duration, Enum.EasingStyle.Linear), { CFrame = targetCF })
 	tween:Play()
 
 	local t0 = tick()
-	while tween.PlaybackState == Enum.PlaybackState.Playing
-		and fruit.Parent == workspace
-		and handle.Parent
-		and getgenv().FF_ON
-		and (tick() - t0) < config.flyTimeout do
+	while tween.PlaybackState == Enum.PlaybackState.Playing and (tick() - t0) < config.flyTimeout do
+		if stopCondition and stopCondition() then
+			break
+		end
 		task.wait(0.1)
 	end
 
 	tween:Cancel()
-
-	if fruit.Parent == workspace and handle.Parent and hrp.Parent then
-		pcall(function()
-			hrp.CFrame = handle.CFrame
-			if firetouchinterest then
-				firetouchinterest(hrp, handle, 0)
-				task.wait(0.1)
-				firetouchinterest(hrp, handle, 1)
-			end
-		end)
-	end
-
 	if noclip then noclip:Disconnect() end
 	if bv then bv:Destroy() end
 end
 
--- фрукты в сохраненном инвентаре
-local function getStored()
+local function equipWeapon()
+	local char = lp.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not char or not hum then return end
+
+	if config.autoHaki and not char:FindFirstChild("HasBuso") then
+		pcall(function() RS.Remotes.CommF_:InvokeServer("Buso") end)
+	end
+
+	for _, tool in ipairs(lp.Backpack:GetChildren()) do
+		if tool:IsA("Tool") and tool.ToolTip == config.weaponType then
+			hum:EquipTool(tool)
+			break
+		end
+	end
+end
+
+local function doAttack()
+	if not config.autoClick then return end
+	pcall(function()
+		VIM:SendMouseButtonEvent(0, 0, 0, true, game, 1)
+		task.wait(0.02)
+		VIM:SendMouseButtonEvent(0, 0, 0, false, game, 1)
+	end)
+end
+
+-- ============ ФРУКТЫ И HOP ============
+local function isFruit(t)
+	return t and t:IsA("Tool") and t:FindFirstChild("Handle") ~= nil and t.Name:lower():find("fruit") ~= nil
+end
+
+local function findFruit()
+	for _, v in ipairs(workspace:GetChildren()) do
+		if isFruit(v) then return v end
+	end
+	return nil
+end
+
+local function getStoredFruits()
 	local set = {}
 	pcall(function()
 		local inv = RS.Remotes.CommF_:InvokeServer("getInventory")
@@ -367,12 +467,11 @@ local function getStored()
 	return set
 end
 
--- убрать в инвентарь / выбросить дубликаты
 local function handleFruits()
-	local stored = getStored()
+	local stored = getStoredFruits()
 	local seen = {}
 	local char = lp.Character
-	local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
 
 	for _, tool in ipairs(lp.Backpack:GetChildren()) do
 		if isFruit(tool) then
@@ -382,32 +481,23 @@ local function handleFruits()
 			seen[key] = true
 
 			if duplicate and config.dropDuplicates then
-				status.Text = "Дубликат: " .. tostring(name)
+				status.Text = "Выброс дубликата: " .. tostring(name)
 				pcall(function()
-					if humanoid then
-						humanoid:EquipTool(tool)
-						task.wait(0.3)
-					end
+					if hum then hum:EquipTool(tool) task.wait(0.25) end
 					tool.Parent = workspace
 					task.wait(0.2)
-					if humanoid then
-						humanoid:UnequipTools()
-					end
+					if hum then hum:UnequipTools() end
 				end)
 			else
-				pcall(function()
-					RS.Remotes.CommF_:InvokeServer("StoreFruit", name, tool)
-				end)
+				pcall(function() RS.Remotes.CommF_:InvokeServer("StoreFruit", name, tool) end)
 			end
 		end
 	end
 end
 
--- смена сервера на самый пустой доступный
 local hopping = false
-
-local function hop()
-	if hopping or not getgenv().FF_ON then return end
+local function hopLowestPlayers()
+	if hopping then return end
 	hopping = true
 
 	pcall(function()
@@ -421,18 +511,10 @@ local function hop()
 	local cursor = ""
 
 	for _ = 1, config.maxPages do
-		if not getgenv().FF_ON then
-			hopping = false
-			return
-		end
-
 		local url = ("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100%s")
 			:format(game.PlaceId, cursor ~= "" and ("&cursor=" .. cursor) or "")
 
-		local ok, res = pcall(function()
-			return HttpService:JSONDecode(game:HttpGet(url))
-		end)
-
+		local ok, res = pcall(function() return HttpService:JSONDecode(game:HttpGet(url)) end)
 		if ok and type(res) == "table" and type(res.data) == "table" then
 			for _, s in ipairs(res.data) do
 				local playing = s.playing or 0
@@ -447,12 +529,12 @@ local function hop()
 			cursor = res.nextPageCursor or ""
 			if cursor == "" then break end
 		else
-			task.wait(3)
+			task.wait(2)
 		end
 	end
 
 	if bestServer then
-		status.Text = "Сервер (" .. tostring(bestPlayers) .. " игр.)..."
+		status.Text = "Переход (игроков: " .. tostring(bestPlayers) .. ")..."
 		visited[bestServer] = os.time()
 		saveVisited()
 		local tpOk = pcall(function()
@@ -465,39 +547,194 @@ local function hop()
 		end
 	end
 
-	pcall(function()
-		TeleportService:Teleport(game.PlaceId, lp)
-	end)
+	pcall(function() TeleportService:Teleport(game.PlaceId, lp) end)
 	task.wait(config.hopWait)
 	hopping = false
 end
 
+hopNowBtn.MouseButton1Click:Connect(function()
+	hopLowestPlayers()
+end)
+
 TeleportService.TeleportInitFailed:Connect(function()
 	task.wait(2)
 	hopping = false
-	if getgenv().FF_ON then
-		hop()
-	end
 end)
 
--- основной цикл
-while true do
-	if getgenv().FF_ON then
-		local fruit = findFruit()
-		while fruit and getgenv().FF_ON do
-			status.Text = "Лечу к: " .. fruit.Name
-			flyTo(fruit)
-			task.wait(1)
-			handleFruits()
-			fruit = findFruit()
+-- ============ КВЕСТЫ, МОБЫ, БОССЫ, СУНДУКИ ============
+local function getCurrentQuestData()
+	local lvl = 1
+	pcall(function()
+		lvl = lp.Data.Level.Value
+	end)
+	local chosen = QuestTable[1]
+	for _, q in ipairs(QuestTable) do
+		if lvl >= q.minLvl and lvl <= q.maxLvl then
+			chosen = q
+			break
 		end
-		if getgenv().FF_ON then
-			status.Text = "Поиск пустого сервера..."
-			hop()
-			task.wait(15)
-		end
-	else
-		status.Text = "Пауза"
-		task.wait(1)
 	end
+	return chosen
+end
+
+local function hasActiveQuest()
+	local guiMain = lp:FindFirstChild("PlayerGui") and lp.PlayerGui:FindFirstChild("Main")
+	local questFrame = guiMain and guiMain:FindFirstChild("Quest")
+	return questFrame and questFrame.Visible == true
+end
+
+local function findEnemy(targetName, exactMatch)
+	local enemies = workspace:FindFirstChild("Enemies")
+	if not enemies then return nil end
+	for _, enemy in ipairs(enemies:GetChildren()) do
+		local hum = enemy:FindFirstChildOfClass("Humanoid")
+		local hrp = enemy:FindFirstChild("HumanoidRootPart")
+		if hum and hrp and hum.Health > 0 then
+			if exactMatch then
+				if enemy.Name == targetName then return enemy end
+			else
+				if enemy.Name:find(targetName) then return enemy end
+			end
+		end
+	end
+	return nil
+end
+
+local function findBoss()
+	local enemies = workspace:FindFirstChild("Enemies")
+	if not enemies then return nil end
+	for _, enemy in ipairs(enemies:GetChildren()) do
+		local hum = enemy:FindFirstChildOfClass("Humanoid")
+		local hrp = enemy:FindFirstChild("HumanoidRootPart")
+		if hum and hrp and hum.Health > 0 then
+			if config.selectedBoss == "All" then
+				if table.find(BossList, enemy.Name) then return enemy end
+			elseif enemy.Name == config.selectedBoss then
+				return enemy
+			end
+		end
+	end
+	return nil
+end
+
+local function findChest()
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("BasePart") and (obj.Name == "Chest1" or obj.Name == "Chest2" or obj.Name == "Chest3") then
+			return obj
+		end
+	end
+	return nil
+end
+
+-- ============ ОСНОВНОЙ ЦИКЛ ============
+while true do
+	task.wait(0.15)
+
+	-- 1. Поиск фруктов
+	if config.fruitFinder then
+		local fruit = findFruit()
+		if fruit and fruit:FindFirstChild("Handle") then
+			status.Text = "Полёт к фрукту: " .. fruit.Name
+			moveToCFrame(fruit.Handle.CFrame, function()
+				return not config.fruitFinder or fruit.Parent ~= workspace
+			end)
+			if fruit.Parent == workspace and fruit:FindFirstChild("Handle") and lp.Character and lp.Character:FindFirstChild("HumanoidRootPart") then
+				pcall(function()
+					lp.Character.HumanoidRootPart.CFrame = fruit.Handle.CFrame
+					if firetouchinterest then
+						firetouchinterest(lp.Character.HumanoidRootPart, fruit.Handle, 0)
+						task.wait(0.1)
+						firetouchinterest(lp.Character.HumanoidRootPart, fruit.Handle, 1)
+					end
+				end)
+			end
+			task.wait(0.6)
+			handleFruits()
+			continue
+		elseif not config.autoFarmLevel and not config.autoFarmBoss and not config.autoChest then
+			status.Text = "Фруктов нет, поиск сервера..."
+			hopLowestPlayers()
+			task.wait(5)
+			continue
+		end
+	end
+
+	-- 2. Фарм боссов
+	if config.autoFarmBoss then
+		local boss = findBoss()
+		if boss and boss:FindFirstChild("HumanoidRootPart") then
+			status.Text = "Босс: " .. boss.Name
+			equipWeapon()
+			local targetCF = boss.HumanoidRootPart.CFrame * CFrame.new(0, config.farmOffsetY, 0)
+			moveToCFrame(targetCF, function()
+				return not config.autoFarmBoss or not boss.Parent or boss.Humanoid.Health <= 0
+			end)
+			if lp.Character and lp.Character:FindFirstChild("HumanoidRootPart") and boss:FindFirstChild("HumanoidRootPart") then
+				lp.Character.HumanoidRootPart.CFrame = boss.HumanoidRootPart.CFrame * CFrame.new(0, config.farmOffsetY, 0)
+				doAttack()
+			end
+			continue
+		end
+	end
+
+	-- 3. Фарм уровней и квестов
+	if config.autoFarmLevel then
+		local qData = getCurrentQuestData()
+		if config.autoQuest and not hasActiveQuest() then
+			status.Text = "Беру квест: " .. qData.quest
+			moveToCFrame(CFrame.new(qData.questPos), function()
+				return not config.autoFarmLevel or hasActiveQuest()
+			end)
+			pcall(function()
+				RS.Remotes.CommF_:InvokeServer("StartQuest", qData.quest, qData.level)
+			end)
+			task.wait(0.5)
+		else
+			local mob = findEnemy(qData.mob, true)
+			if mob and mob:FindFirstChild("HumanoidRootPart") then
+				status.Text = "Фарм: " .. mob.Name
+				equipWeapon()
+				local targetCF = mob.HumanoidRootPart.CFrame * CFrame.new(0, config.farmOffsetY, 0)
+				moveToCFrame(targetCF, function()
+					return not config.autoFarmLevel or not mob.Parent or mob.Humanoid.Health <= 0
+				end)
+				if lp.Character and lp.Character:FindFirstChild("HumanoidRootPart") and mob:FindFirstChild("HumanoidRootPart") then
+					lp.Character.HumanoidRootPart.CFrame = mob.HumanoidRootPart.CFrame * CFrame.new(0, config.farmOffsetY, 0)
+					doAttack()
+				end
+			else
+				status.Text = "Лечу к зоне: " .. qData.mob
+				moveToCFrame(CFrame.new(qData.mobPos), function()
+					return not config.autoFarmLevel or findEnemy(qData.mob, true) ~= nil
+				end)
+			end
+		end
+		continue
+	end
+
+	-- 4. Авто-сбор сундуков
+	if config.autoChest then
+		local chest = findChest()
+		if chest then
+			status.Text = "Сбор сундука: " .. chest.Name
+			moveToCFrame(chest.CFrame, function()
+				return not config.autoChest or not chest.Parent
+			end)
+			if chest.Parent and lp.Character and lp.Character:FindFirstChild("HumanoidRootPart") then
+				pcall(function()
+					lp.Character.HumanoidRootPart.CFrame = chest.CFrame
+					if firetouchinterest then
+						firetouchinterest(lp.Character.HumanoidRootPart, chest, 0)
+						task.wait(0.1)
+						firetouchinterest(lp.Character.HumanoidRootPart, chest, 1)
+					end
+				end)
+			end
+			task.wait(0.3)
+			continue
+		end
+	end
+
+	-- 5. Ожидание
+	status.Text = "Статус: Ожидание"
 end
