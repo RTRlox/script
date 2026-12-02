@@ -6,18 +6,55 @@ local RunService = game:GetService("RunService")
 local RS = game:GetService("ReplicatedStorage")
 local lp = Players.LocalPlayer
 
-local SPEED = 250
-local TEAM = "Pirates"
-local DROP_DUPLICATES = true
-local SCRIPT_URL = "https://raw.githubusercontent.com/RTRlox/script/main/fruit.lua"
-
 repeat task.wait() until game:IsLoaded()
 
--- состояние (сохраняется между серверами)
 local STATE_FILE = "ff_state.json"
 local VISITED_FILE = "ff_visited.json"
-getgenv().FF_ON = true
+local CONFIG_FILE = "ff_config.json"
+local SCRIPT_URL = "https://raw.githubusercontent.com/RTRlox/script/main/fruit.lua"
 
+local config = {
+	speed = 250,
+	team = "Pirates",
+	dropDuplicates = true,
+	flyTimeout = 60,
+	hopWait = 8,
+	maxPages = 5
+}
+
+pcall(function()
+	if isfile(CONFIG_FILE) then
+		local decoded = HttpService:JSONDecode(readfile(CONFIG_FILE))
+		if type(decoded) == "table" then
+			if type(decoded.speed) == "number" and decoded.speed >= 20 then
+				config.speed = decoded.speed
+			end
+			if decoded.team == "Pirates" or decoded.team == "Marines" then
+				config.team = decoded.team
+			end
+			if type(decoded.dropDuplicates) == "boolean" then
+				config.dropDuplicates = decoded.dropDuplicates
+			end
+			if type(decoded.flyTimeout) == "number" and decoded.flyTimeout >= 5 then
+				config.flyTimeout = decoded.flyTimeout
+			end
+			if type(decoded.hopWait) == "number" and decoded.hopWait >= 2 then
+				config.hopWait = decoded.hopWait
+			end
+			if type(decoded.maxPages) == "number" and decoded.maxPages >= 1 then
+				config.maxPages = math.clamp(math.floor(decoded.maxPages), 1, 20)
+			end
+		end
+	end
+end)
+
+local function saveConfig()
+	pcall(function()
+		writefile(CONFIG_FILE, HttpService:JSONEncode(config))
+	end)
+end
+
+getgenv().FF_ON = true
 pcall(function()
 	if isfile(STATE_FILE) then
 		local data = HttpService:JSONDecode(readfile(STATE_FILE))
@@ -51,19 +88,155 @@ gui.ResetOnSpawn = false
 gui.Parent = guiParent
 
 local btn = Instance.new("TextButton")
-btn.Size = UDim2.new(0, 170, 0, 40)
-btn.Position = UDim2.new(0, 10, 0.4, 0)
+btn.Size = UDim2.new(0, 170, 0, 36)
+btn.Position = UDim2.new(0, 10, 0.35, 0)
 btn.TextColor3 = Color3.new(1, 1, 1)
 btn.Parent = gui
 
+local cfgBtn = Instance.new("TextButton")
+cfgBtn.Size = UDim2.new(0, 170, 0, 30)
+cfgBtn.Position = UDim2.new(0, 10, 0.35, 40)
+cfgBtn.BackgroundColor3 = Color3.fromRGB(45, 50, 65)
+cfgBtn.TextColor3 = Color3.new(1, 1, 1)
+cfgBtn.Text = "Настройки"
+cfgBtn.Parent = gui
+
 local status = Instance.new("TextLabel")
 status.Size = UDim2.new(0, 170, 0, 24)
-status.Position = UDim2.new(0, 10, 0.4, 44)
-status.BackgroundTransparency = 0.4
+status.Position = UDim2.new(0, 10, 0.35, 74)
+status.BackgroundTransparency = 0.35
 status.BackgroundColor3 = Color3.new(0, 0, 0)
 status.TextColor3 = Color3.new(1, 1, 1)
 status.Text = "Запуск..."
 status.Parent = gui
+
+local panel = Instance.new("Frame")
+panel.Size = UDim2.new(0, 240, 0, 278)
+panel.Position = UDim2.new(0, 190, 0.35, 0)
+panel.BackgroundColor3 = Color3.fromRGB(25, 28, 36)
+panel.BorderSizePixel = 0
+panel.Visible = false
+panel.Parent = gui
+
+local function makeLabel(text, y)
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(0, 120, 0, 24)
+	lbl.Position = UDim2.new(0, 10, 0, y)
+	lbl.BackgroundTransparency = 1
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.TextColor3 = Color3.new(1, 1, 1)
+	lbl.TextSize = 13
+	lbl.Text = text
+	lbl.Parent = panel
+	return lbl
+end
+
+local function makeBox(defaultVal, y)
+	local box = Instance.new("TextBox")
+	box.Size = UDim2.new(0, 90, 0, 24)
+	box.Position = UDim2.new(0, 140, 0, y)
+	box.BackgroundColor3 = Color3.fromRGB(40, 45, 58)
+	box.TextColor3 = Color3.new(1, 1, 1)
+	box.TextSize = 13
+	box.ClearTextOnFocus = false
+	box.Text = tostring(defaultVal)
+	box.Parent = panel
+	return box
+end
+
+makeLabel("Скорость:", 10)
+local speedBox = makeBox(config.speed, 10)
+
+makeLabel("Таймаут (с):", 40)
+local timeoutBox = makeBox(config.flyTimeout, 40)
+
+makeLabel("Ожидание hop (с):", 70)
+local hopWaitBox = makeBox(config.hopWait, 70)
+
+makeLabel("Страниц поиска:", 100)
+local pagesBox = makeBox(config.maxPages, 100)
+
+makeLabel("Команда:", 130)
+local teamBtn = Instance.new("TextButton")
+teamBtn.Size = UDim2.new(0, 90, 0, 24)
+teamBtn.Position = UDim2.new(0, 140, 0, 130)
+teamBtn.BackgroundColor3 = Color3.fromRGB(55, 65, 85)
+teamBtn.TextColor3 = Color3.new(1, 1, 1)
+teamBtn.TextSize = 13
+teamBtn.Text = config.team
+teamBtn.Parent = panel
+
+makeLabel("Дубликаты:", 160)
+local dropBtn = Instance.new("TextButton")
+dropBtn.Size = UDim2.new(0, 90, 0, 24)
+dropBtn.Position = UDim2.new(0, 140, 0, 160)
+dropBtn.TextColor3 = Color3.new(1, 1, 1)
+dropBtn.TextSize = 13
+dropBtn.Parent = panel
+
+local function refreshDropBtn()
+	dropBtn.Text = config.dropDuplicates and "Выбрасывать" or "Оставлять"
+	dropBtn.BackgroundColor3 = config.dropDuplicates and Color3.fromRGB(140, 60, 60) or Color3.fromRGB(60, 120, 80)
+end
+refreshDropBtn()
+
+local saveBtn = Instance.new("TextButton")
+saveBtn.Size = UDim2.new(0, 220, 0, 30)
+saveBtn.Position = UDim2.new(0, 10, 0, 198)
+saveBtn.BackgroundColor3 = Color3.fromRGB(45, 135, 210)
+saveBtn.TextColor3 = Color3.new(1, 1, 1)
+saveBtn.TextSize = 13
+saveBtn.Text = "Сохранить настройки"
+saveBtn.Parent = panel
+
+local noteLbl = Instance.new("TextLabel")
+noteLbl.Size = UDim2.new(0, 220, 0, 34)
+noteLbl.Position = UDim2.new(0, 10, 0, 234)
+noteLbl.BackgroundTransparency = 1
+noteLbl.TextColor3 = Color3.fromRGB(180, 190, 210)
+noteLbl.TextSize = 11
+noteLbl.TextWrapped = true
+noteLbl.Text = "Автопереход на сервер с наименьшим числом игроков"
+noteLbl.Parent = panel
+
+cfgBtn.MouseButton1Click:Connect(function()
+	panel.Visible = not panel.Visible
+end)
+
+teamBtn.MouseButton1Click:Connect(function()
+	config.team = (config.team == "Pirates") and "Marines" or "Pirates"
+	teamBtn.Text = config.team
+end)
+
+dropBtn.MouseButton1Click:Connect(function()
+	config.dropDuplicates = not config.dropDuplicates
+	refreshDropBtn()
+end)
+
+saveBtn.MouseButton1Click:Connect(function()
+	local sp = tonumber(speedBox.Text)
+	local to = tonumber(timeoutBox.Text)
+	local hw = tonumber(hopWaitBox.Text)
+	local pg = tonumber(pagesBox.Text)
+
+	if sp and sp >= 20 then config.speed = sp end
+	if to and to >= 5 then config.flyTimeout = to end
+	if hw and hw >= 2 then config.hopWait = hw end
+	if pg and pg >= 1 then config.maxPages = math.clamp(math.floor(pg), 1, 20) end
+
+	speedBox.Text = tostring(config.speed)
+	timeoutBox.Text = tostring(config.flyTimeout)
+	hopWaitBox.Text = tostring(config.hopWait)
+	pagesBox.Text = tostring(config.maxPages)
+	teamBtn.Text = config.team
+	refreshDropBtn()
+
+	saveConfig()
+	saveBtn.Text = "Сохранено!"
+	task.delay(1.2, function()
+		if saveBtn then saveBtn.Text = "Сохранить настройки" end
+	end)
+end)
 
 local function refreshBtn()
 	btn.Text = "Fruit Finder: " .. (getgenv().FF_ON and "ON" or "OFF")
@@ -81,7 +254,7 @@ end)
 status.Text = "Выбор команды..."
 pcall(function()
 	if not lp.Team or lp.Team.Name == "Neutral" then
-		RS.Remotes.CommF_:InvokeServer("SetTeam", TEAM)
+		RS.Remotes.CommF_:InvokeServer("SetTeam", config.team)
 	end
 end)
 task.wait(4)
@@ -148,7 +321,7 @@ local function flyTo(fruit)
 	end)
 
 	local dist = (hrp.Position - handle.Position).Magnitude
-	local duration = math.max(dist / math.max(SPEED, 1), 0.05)
+	local duration = math.max(dist / math.max(config.speed, 1), 0.05)
 	local tween = TS:Create(hrp, TweenInfo.new(duration, Enum.EasingStyle.Linear), { CFrame = handle.CFrame })
 	tween:Play()
 
@@ -157,7 +330,7 @@ local function flyTo(fruit)
 		and fruit.Parent == workspace
 		and handle.Parent
 		and getgenv().FF_ON
-		and (tick() - t0) < 60 do
+		and (tick() - t0) < config.flyTimeout do
 		task.wait(0.1)
 	end
 
@@ -208,7 +381,7 @@ local function handleFruits()
 			local duplicate = seen[key] or stored[key]
 			seen[key] = true
 
-			if duplicate and DROP_DUPLICATES then
+			if duplicate and config.dropDuplicates then
 				status.Text = "Дубликат: " .. tostring(name)
 				pcall(function()
 					if humanoid then
@@ -230,7 +403,7 @@ local function handleFruits()
 	end
 end
 
--- смена сервера
+-- смена сервера на самый пустой доступный
 local hopping = false
 
 local function hop()
@@ -243,8 +416,11 @@ local function hop()
 		end
 	end)
 
+	local bestServer = nil
+	local bestPlayers = math.huge
 	local cursor = ""
-	for _ = 1, 5 do
+
+	for _ = 1, config.maxPages do
 		if not getgenv().FF_ON then
 			hopping = false
 			return
@@ -259,20 +435,12 @@ local function hop()
 
 		if ok and type(res) == "table" and type(res.data) == "table" then
 			for _, s in ipairs(res.data) do
-				if not getgenv().FF_ON then
-					hopping = false
-					return
-				end
-				if s.id ~= game.JobId and not visited[s.id] and (s.playing or 0) < ((s.maxPlayers or 12) - 1) then
-					visited[s.id] = os.time()
-					saveVisited()
-					local tpOk = pcall(function()
-						TeleportService:TeleportToPlaceInstance(game.PlaceId, s.id, lp)
-					end)
-					if tpOk then
-						task.wait(8)
-						hopping = false
-						return
+				local playing = s.playing or 0
+				local maxPlayers = s.maxPlayers or 12
+				if s.id ~= game.JobId and not visited[s.id] and playing > 0 and playing < (maxPlayers - 1) then
+					if playing < bestPlayers then
+						bestPlayers = playing
+						bestServer = s.id
 					end
 				end
 			end
@@ -283,10 +451,24 @@ local function hop()
 		end
 	end
 
+	if bestServer then
+		status.Text = "Сервер (" .. tostring(bestPlayers) .. " игр.)..."
+		visited[bestServer] = os.time()
+		saveVisited()
+		local tpOk = pcall(function()
+			TeleportService:TeleportToPlaceInstance(game.PlaceId, bestServer, lp)
+		end)
+		if tpOk then
+			task.wait(config.hopWait)
+			hopping = false
+			return
+		end
+	end
+
 	pcall(function()
 		TeleportService:Teleport(game.PlaceId, lp)
 	end)
-	task.wait(8)
+	task.wait(config.hopWait)
 	hopping = false
 end
 
@@ -310,7 +492,7 @@ while true do
 			fruit = findFruit()
 		end
 		if getgenv().FF_ON then
-			status.Text = "Фруктов нет, смена сервера..."
+			status.Text = "Поиск пустого сервера..."
 			hop()
 			task.wait(15)
 		end
