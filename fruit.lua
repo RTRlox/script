@@ -1,8 +1,10 @@
--- Standalone Blox Fruits Lite: Auto Fruit, Auto Chest, Speed, PVP + Auto-Rejoin/Auto-Start
+-- Standalone Blox Fruits Lite: Auto Fruit, Auto Chest, Fruit ESP, Hop if No Fruit, Speed, PVP + Auto-Rejoin/Auto-Start
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
+local TeleportService = game:GetService("TeleportService")
+local HttpService = game:GetService("HttpService")
 local UIS = game:GetService("UserInputService")
 local VIM = game:GetService("VirtualInputManager")
 local LP = Players.LocalPlayer
@@ -11,13 +13,15 @@ local genv = (getgenv and getgenv()) or _G
 if genv.BFLiteUnload then pcall(genv.BFLiteUnload) end
 
 local CFG_FILE = "BFLite_auto.json"
-local HttpService = game:GetService("HttpService")
 
 local State = {
     menuOpen = true,
     minimized = false,
     autoFruit = false,
     autoStore = false,
+    fruitEsp = false,
+    hopNoFruit = false,
+    hopNoFruitDelay = 6,
     autoChest = false,
     speedOn = false,
     walkSpeed = 65,
@@ -46,7 +50,10 @@ local lastHitId = nil
 local combo = 0
 local hooked = false
 local capturing = false
+local hopping = false
+local noFruitTimer = 0
 local chestVisited = {}
+local fruitEspMap = {}
 local fruitSkip = setmetatable({}, { __mode = "k" })
 local fruitTries = setmetatable({}, { __mode = "k" })
 local setters = {}
@@ -165,6 +172,9 @@ local function serializeState()
     return {
         autoFruit = State.autoFruit,
         autoStore = State.autoStore,
+        fruitEsp = State.fruitEsp,
+        hopNoFruit = State.hopNoFruit,
+        hopNoFruitDelay = State.hopNoFruitDelay,
         autoChest = State.autoChest,
         speedOn = State.speedOn,
         walkSpeed = State.walkSpeed,
@@ -237,7 +247,49 @@ local function setupAutoRejoin()
     pcall(qot, bootstrap)
 end
 
--- AUTO FRUIT + STORE
+-- Переход на другой сервер (с попыткой подобрать другой JobId через Roblox HTTP API, если доступно)
+local function hopServer()
+    if hopping or not genv.BFLiteActive then return end
+    hopping = true
+    cancelTween()
+    setupAutoRejoin()
+
+    local targetJobId = nil
+    local req = (syn and syn.request) or (http and http.request) or http_request or request
+    if req and HttpService then
+        local ok, resp = pcall(function()
+            return req({
+                Url = ("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100"):format(game.PlaceId),
+                Method = "GET",
+            })
+        end)
+        if ok and resp and resp.Body then
+            local dok, body = pcall(function() return HttpService:JSONDecode(resp.Body) end)
+            if dok and type(body) == "table" and type(body.data) == "table" then
+                for _, srv in ipairs(body.data) do
+                    if type(srv) == "table"
+                        and srv.id
+                        and tostring(srv.id) ~= tostring(game.JobId)
+                        and tonumber(srv.playing) and tonumber(srv.maxPlayers)
+                        and srv.playing < srv.maxPlayers then
+                        targetJobId = srv.id
+                        break
+                    end
+                end
+            end
+        end
+    end
+
+    if targetJobId then
+        pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, targetJobId, LP) end)
+        task.wait(2.5)
+    end
+    pcall(function() TeleportService:Teleport(game.PlaceId, LP) end)
+    task.wait(3)
+    hopping = false
+end
+
+-- FRUIT ESP + AUTO FRUIT + STORE + HOP IF NO FRUIT
 local function fruitPart(tool)
     return tool:FindFirstChild("Handle") or tool:FindFirstChildWhichIsA("BasePart")
 end
@@ -250,6 +302,69 @@ local function getGroundFruits()
         end
     end
     return list
+end
+
+local function clearFruitEsp()
+    for _, e in pairs(fruitEspMap) do
+        pcall(function()
+            if e.hl then e.hl:Destroy() end
+            if e.bb then e.bb:Destroy() end
+        end)
+    end
+    fruitEspMap = {}
+end
+
+local function syncFruitEsp()
+    if not State.fruitEsp then
+        clearFruitEsp()
+        return
+    end
+    local live = {}
+    local root = hrp()
+    for _, f in ipairs(getGroundFruits()) do
+        local part = fruitPart(f)
+        if part then
+            live[f] = true
+            local e = fruitEspMap[f]
+            if not e then
+                local hl = Instance.new("Highlight")
+                hl.FillColor = Color3.fromRGB(120, 220, 255)
+                hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+                hl.Adornee = part
+                hl.Parent = part
+
+                local bb = Instance.new("BillboardGui")
+                bb.Size = UDim2.fromOffset(150, 20)
+                bb.StudsOffset = Vector3.new(0, 2.5, 0)
+                bb.AlwaysOnTop = true
+                bb.Adornee = part
+                bb.Parent = part
+
+                local lbl = Instance.new("TextLabel")
+                lbl.BackgroundTransparency = 1
+                lbl.Size = UDim2.fromScale(1, 1)
+                lbl.Font = Enum.Font.GothamBold
+                lbl.TextSize = 13
+                lbl.TextColor3 = Color3.fromRGB(120, 220, 255)
+                lbl.TextStrokeTransparency = 0.4
+                lbl.Parent = bb
+
+                e = { hl = hl, bb = bb, lbl = lbl, part = part }
+                fruitEspMap[f] = e
+            end
+            local d = root and math.floor((part.Position - root.Position).Magnitude) or 0
+            e.lbl.Text = ("%s  %dm"):format(f.Name, d)
+        end
+    end
+    for f, e in pairs(fruitEspMap) do
+        if not live[f] then
+            pcall(function()
+                if e.hl then e.hl:Destroy() end
+                if e.bb then e.bb:Destroy() end
+            end)
+            fruitEspMap[f] = nil
+        end
+    end
 end
 
 local function nearestFruit()
@@ -289,12 +404,19 @@ local function storeHeldFruits()
 end
 
 spawnLoop(function()
+    syncFruitEsp()
+    task.wait(0.5)
+end)
+
+spawnLoop(function()
     if not State.autoFruit then
+        noFruitTimer = 0
         task.wait(0.4)
         return
     end
     local f, part = nearestFruit()
     if f and part then
+        noFruitTimer = 0
         fruitTries[f] = (fruitTries[f] or 0) + 1
         if fruitTries[f] > 6 then
             fruitSkip[f] = true
@@ -303,6 +425,16 @@ spawnLoop(function()
         end
         task.wait(0.35)
     else
+        if State.hopNoFruit then
+            noFruitTimer = noFruitTimer + 0.8
+            if noFruitTimer >= math.max(tonumber(State.hopNoFruitDelay) or 6, 1) then
+                noFruitTimer = 0
+                hopServer()
+                return
+            end
+        else
+            noFruitTimer = 0
+        end
         task.wait(0.8)
     end
 end)
@@ -542,7 +674,7 @@ local function makeCorner(inst, r)
 end
 
 local rootFrame = Instance.new("Frame")
-rootFrame.Size = UDim2.fromOffset(420, 310)
+rootFrame.Size = UDim2.fromOffset(420, 320)
 rootFrame.Position = UDim2.fromScale(0.5, 0.5)
 rootFrame.AnchorPoint = Vector2.new(0.5, 0.5)
 rootFrame.BackgroundColor3 = Color3.fromRGB(28, 28, 32)
@@ -595,7 +727,7 @@ do
         end
     end))
     trackConn(UIS.InputChanged:Connect(function(inp)
-        if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType.Touch) then
+        if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
             local delta = inp.Position - dragStart
             rootFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
         end
@@ -800,11 +932,20 @@ local pvpPage = createPage("PVP", 2)
 local cfgPage = createPage("Save", 3)
 selectTab("Auto")
 
--- Вкладка Auto: Fruit, Chest, Speed
+-- Вкладка Auto: Fruit, ESP, Hop if No Fruit, Chest, Speed
 addToggle(autoPage, "Auto Fruit (сбор с земли)", "autoFruit", function(on)
+    noFruitTimer = 0
     if not on then cancelTween() end
 end)
 addToggle(autoPage, "Auto Store Fruit (в инвентарь)", "autoStore", nil)
+addToggle(autoPage, "Fruit ESP (подсветка фруктов)", "fruitEsp", function(on)
+    if not on then clearFruitEsp() else syncFruitEsp() end
+end)
+addToggle(autoPage, "Hop если нет фрукта", "hopNoFruit", function(on)
+    noFruitTimer = 0
+    if on then setupAutoRejoin() end
+end)
+addNumberBox(autoPage, "Задержка до Hop сек (1-60)", "hopNoFruitDelay", 1, 60, nil)
 addToggle(autoPage, "Auto Chest (сбор сундуков)", "autoChest", function(on)
     if not on then cancelTween() end
 end)
@@ -859,13 +1000,14 @@ end)
 minBtn.MouseButton1Click:Connect(function()
     State.minimized = not State.minimized
     body.Visible = not State.minimized
-    rootFrame.Size = State.minimized and UDim2.fromOffset(420, 36) or UDim2.fromOffset(420, 310)
+    rootFrame.Size = State.minimized and UDim2.fromOffset(420, 36) or UDim2.fromOffset(420, 320)
 end)
 
 local function fullUnload()
     genv.BFLiteActive = false
     capturing = false
     cancelTween()
+    clearFruitEsp()
     if waterPart then
         waterPart:Destroy()
         waterPart = nil
@@ -901,9 +1043,6 @@ if State.autoStartOnRejoin then
     setupAutoRejoin()
 end
 genv.BFLiteAutoStart = function()
-    if not genv.BFLiteActive then
-        -- Повторный запуск того же кода при необходимости
-    end
     loadState()
     if State.autoStartOnRejoin then
         setupAutoRejoin()
