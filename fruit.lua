@@ -1,857 +1,911 @@
-if not game:IsLoaded() then game.Loaded:Wait() end
-
---==================================================================================================
--- SELF-WRITE & TELEPORT QUEUE (для автоматического перезапуска после смены сервера)
---==================================================================================================
-local SELF_SCRIPT_SOURCE = [==[
-if not game:IsLoaded() then game.Loaded:Wait() end
-
+-- Standalone Blox Fruits Lite: Auto Fruit, Auto Chest, Speed, PVP + Auto-Rejoin/Auto-Start
 local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
+local UIS = game:GetService("UserInputService")
+local VIM = game:GetService("VirtualInputManager")
+local LP = Players.LocalPlayer
+
+local genv = (getgenv and getgenv()) or _G
+if genv.BFLiteUnload then pcall(genv.BFLiteUnload) end
+
+local CFG_FILE = "BFLite_auto.json"
 local HttpService = game:GetService("HttpService")
-local TeleportService = game:GetService("TeleportService")
-local Workspace = game:GetService("Workspace")
-local LocalPlayer = Players.LocalPlayer
 
-local genv = (type(getgenv) == "function" and getgenv()) or _G
-if genv.FruitHub_Unload then pcall(genv.FruitHub_Unload) end
-
-local Unloaded = false
-local Cleanups = {}
-local function onCleanup(fn) Cleanups[#Cleanups + 1] = fn end
-local function track(conn)
-	Cleanups[#Cleanups + 1] = function() pcall(function() conn:Disconnect() end) end
-	return conn
-end
-local function unload()
-	if Unloaded then return end
-	Unloaded = true
-	for i = #Cleanups, 1, -1 do pcall(Cleanups[i]) end
-	genv.FruitHub_Unload = nil
-end
-genv.FruitHub_Unload = unload
-
-local queueFn = (type(queue_on_teleport) == "function" and queue_on_teleport)
-	or (type(syn) == "table" and type(syn.queue_on_teleport) == "function" and syn.queue_on_teleport)
-	or (type(fluxus) == "table" and type(fluxus.queue_on_teleport) == "function" and fluxus.queue_on_teleport)
-	or nil
-
-local reqFn = (type(request) == "function" and request)
-	or (type(http_request) == "function" and http_request)
-	or (type(syn) == "table" and type(syn.request) == "function" and syn.request)
-	or nil
-
-local Caps = {
-	gethui = type(gethui) == "function",
-	firetouch = type(firetouchinterest) == "function",
-	prompt = type(fireproximityprompt) == "function",
-	files = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function",
-	folders = type(makefolder) == "function" and type(isfolder) == "function",
-	queue = queueFn,
-	request = reqFn,
+local State = {
+    menuOpen = true,
+    minimized = false,
+    autoFruit = false,
+    autoStore = false,
+    autoChest = false,
+    speedOn = false,
+    walkSpeed = 65,
+    walkWater = true,
+    pvpAutoAttack = false,
+    pvpRange = 60,
+    pvpFast = false,
+    pvpAura = false,
+    pvpAuraRange = 60,
+    pvpLos = true,
+    pvpAim = false,
+    pvpAimSmooth = 0.15,
+    pvpSkills = false,
+    pvpIntervalMs = 250,
+    pvpKeys = { Z = true, X = true, C = false, V = false, F = false },
+    autoSave = true,
+    autoStartOnRejoin = true,
 }
 
-local function warnOnce(msg)
-	warn("[FruitHub] " .. tostring(msg))
-end
-
-local GameData = {
-	FruitMatch = "fruit",
-	Calls = { StoreFruit = nil },
-}
-
-local DEFAULTS = {
-	FruitExclude = "dealer,gacha,seller,shop",
-	FruitModels = false,
-	FruitCollect = false,
-	FruitNotify = true,
-	ESPFruits = true,
-	FruitHop = false,
-	FruitScanWait = 10,
-	TweenSpeed = 140,
-	HopMin = 1,
-	HopMax = 12,
-	VisitedJobs = "",
-	AutoExec = true,
-	ScriptFile = "FruitHub.lua",
-	ReloadSource = "",
-}
-
-local S = {}
-for k, v in pairs(DEFAULTS) do S[k] = v end
-
-local CONFIG_DIR, CONFIG_FILE = "FruitHub", "FruitHub/config.json"
-local UI = { bind = {}, setStatus = nil }
-
-local function saveConfig()
-	if not Caps.files then return false end
-	return pcall(function()
-		if Caps.folders and not isfolder(CONFIG_DIR) then makefolder(CONFIG_DIR) end
-		writefile(CONFIG_FILE, HttpService:JSONEncode(S))
-	end)
-end
-
-local function loadConfig()
-	if not Caps.files then return false end
-	local ok, data = pcall(function()
-		if not isfile(CONFIG_FILE) then return nil end
-		return HttpService:JSONDecode(readfile(CONFIG_FILE))
-	end)
-	if not ok or type(data) ~= "table" then return false end
-	for k, v in pairs(data) do
-		if DEFAULTS[k] ~= nil and type(v) == type(DEFAULTS[k]) then
-			S[k] = v
-		end
-	end
-	return true
-end
-
-local function getHRP()
-	local c = LocalPlayer.Character
-	return c and c:FindFirstChild("HumanoidRootPart")
-end
-local function getHum()
-	local c = LocalPlayer.Character
-	return c and c:FindFirstChildOfClass("Humanoid")
-end
-local function notify(text, kind)
-	if UI.notify then UI.notify(text, kind) else print("[FruitHub] " .. tostring(text)) end
-end
-local function setStatus(text)
-	if UI.setStatus then UI.setStatus(tostring(text)) end
-end
-
-local function loop(interval, fn)
-	task.spawn(function()
-		while not Unloaded do
-			local ok, err = pcall(fn)
-			if not ok then warnOnce(err) end
-			task.wait(interval)
-		end
-	end)
-end
-
-local function parseList(str)
-	local t = {}
-	for s in string.gmatch(tostring(str), "[^,]+") do
-		s = s:match("^%s*(.-)%s*$")
-		if s ~= "" then t[#t + 1] = s:lower() end
-	end
-	return t
-end
-
-local function nameHas(inst, needle)
-	return inst.Name:lower():find(needle:lower(), 1, true) ~= nil
-end
-
-local function posOf(i)
-	if i:IsA("BasePart") then return i.Position end
-	if i:IsA("Model") then return i:GetPivot().Position end
-	if i:IsA("Tool") then
-		local h = i:FindFirstChild("Handle") or i:FindFirstChildWhichIsA("BasePart", true)
-		return h and h.Position
-	end
-end
-
-local function adorneeOf(i)
-	if i:IsA("BasePart") then return i end
-	if i:IsA("Model") then
-		return i.PrimaryPart or i:FindFirstChild("HumanoidRootPart") or i:FindFirstChildWhichIsA("BasePart", true)
-	end
-	if i:IsA("Tool") then return i:FindFirstChild("Handle") or i:FindFirstChildWhichIsA("BasePart", true) end
-end
-
-local function substitute(v, subs, depth)
-	depth = depth or 0
-	if type(v) == "string" and subs and subs[v] ~= nil then return subs[v] end
-	if type(v) == "table" and depth < 6 then
-		local o = {}
-		for k, x in pairs(v) do o[k] = substitute(x, subs, depth + 1) end
-		return o
-	end
-	return v
-end
-
-local function invokeCall(call, subs)
-	if type(call) ~= "table" or type(call.path) ~= "table" or not call.method then return false end
-	local okSvc, obj = pcall(game.GetService, game, call.path[1])
-	if not okSvc then return false end
-	for i = 2, #call.path do
-		obj = obj and obj:FindFirstChild(call.path[i])
-	end
-	if not obj then return false end
-	local args = {}
-	for i, a in ipairs(call.args or {}) do
-		args[i] = substitute(a, subs)
-	end
-	if call.method == "InvokeServer" then
-		return pcall(obj.InvokeServer, obj, table.unpack(args))
-	end
-	return pcall(obj.FireServer, obj, table.unpack(args))
-end
-
-local function httpGet(url)
-	if Caps.request then
-		local ok, r = pcall(Caps.request, { Url = url, Method = "GET" })
-		if ok and r and r.Body then return r.Body end
-	end
-	local ok, body = pcall(function() return game:HttpGet(url) end)
-	return ok and body or nil
-end
-
-local function report(msg, kind)
-	notify(msg, kind)
-end
-
-local lastQueue = 0
-local function ensureSavedScript()
-	if not Caps.files or S.ScriptFile == "" then return false end
-	local ok, exists = pcall(isfile, S.ScriptFile)
-	if not ok or not exists then
-		local src = genv.FruitHub_RawSource
-		if type(src) == "string" and #src > 100 then
-			pcall(writefile, S.ScriptFile, src)
-			exists = true
-		end
-	end
-	return exists == true
-end
-
-local function reloadSource()
-	if S.ReloadSource ~= "" then return S.ReloadSource end
-	if ensureSavedScript() then
-		return ("loadstring(readfile(%q))()"):format(S.ScriptFile)
-	end
-	if type(genv.FruitHub_RawSource) == "string" and #genv.FruitHub_RawSource > 100 then
-		return genv.FruitHub_RawSource
-	end
-	return nil
-end
-
-local function queueReload()
-	if not S.AutoExec or not Caps.queue then return false end
-	if os.clock() - lastQueue < 5 then return true end
-	local src = reloadSource()
-	if not src then return false end
-	local ok = pcall(Caps.queue, src)
-	if ok then lastQueue = os.clock() end
-	return ok
-end
-
-track(LocalPlayer.OnTeleport:Connect(function()
-	pcall(saveConfig)
-	pcall(queueReload)
-end))
-
-local function tweenTo(cf, speed, abort)
-	local hrp = getHRP()
-	if not hrp then return false end
-	local dist = (hrp.Position - cf.Position).Magnitude
-	local tw = TweenService:Create(
-		hrp,
-		TweenInfo.new(math.max(dist / math.max(speed, 1), 0.03), Enum.EasingStyle.Linear),
-		{ CFrame = cf }
-	)
-	tw:Play()
-	local ok = true
-	while tw.PlaybackState == Enum.PlaybackState.Playing do
-		if Unloaded or (abort and abort()) or not hrp.Parent then
-			ok = false
-			tw:Cancel()
-			break
-		end
-		hrp.AssemblyLinearVelocity = Vector3.zero
-		task.wait()
-	end
-	return ok and hrp.Parent ~= nil
-end
-
-local function isHeld(i)
-	local p = i.Parent
-	while p and p ~= Workspace do
-		if p:IsA("Backpack") then return true end
-		if p:IsA("Model") and (p:FindFirstChildOfClass("Humanoid") or Players:GetPlayerFromCharacter(p)) then return true end
-		p = p.Parent
-	end
-	return p == nil
-end
-
-local function makeTracker(match, onAdd, onScanned)
-	local set, info = {}, { ready = false }
-	local function consider(i)
-		if (i:IsA("Model") or i:IsA("BasePart") or i:IsA("Tool")) and match(i) and not set[i] then
-			set[i] = true
-			if info.ready and onAdd then task.defer(function() pcall(onAdd, i) end) end
-		end
-	end
-	task.spawn(function()
-		local n = 0
-		for _, d in ipairs(Workspace:GetDescendants()) do
-			if Unloaded then return end
-			consider(d)
-			n += 1
-			if n % 1500 == 0 then task.wait() end
-		end
-		info.ready = true
-		if onScanned then pcall(onScanned) end
-	end)
-	track(Workspace.DescendantAdded:Connect(consider))
-	track(Workspace.DescendantRemoving:Connect(function(i) set[i] = nil end))
-	return set, info
-end
-
-local function fruitExcluded(i)
-	local n = i.Name:lower()
-	for _, w in ipairs(parseList(S.FruitExclude)) do
-		if n:find(w, 1, true) then return true end
-	end
-	return false
-end
-
-local function fruitAllowed(i)
-	if not i.Parent or not i:IsDescendantOf(Workspace) or isHeld(i) then return false end
-	if i:IsA("Tool") then return not fruitExcluded(i) end
-	if not S.FruitModels or not i:IsA("Model") or fruitExcluded(i) or i:FindFirstChildOfClass("Humanoid") then return false end
-	local parts = 0
-	for _, d in ipairs(i:GetDescendants()) do
-		if d:IsA("ProximityPrompt") or d:IsA("ClickDetector") then return false end
-		if d:IsA("BasePart") then
-			parts += 1
-			if parts > 40 then return false end
-		end
-	end
-	return parts > 0
-end
-
-local function fruitMatch(i)
-	if i:IsA("Tool") then return true end
-	if not i:IsA("Model") or not nameHas(i, GameData.FruitMatch) then return false end
-	local p = i.Parent
-	while p and p ~= Workspace do
-		if p:IsA("Tool") or (p:IsA("Model") and nameHas(p, GameData.FruitMatch)) then return false end
-		p = p.Parent
-	end
-	return true
-end
-
-local announcedFruit = setmetatable({}, { __mode = "k" })
-local Fruits, FruitInfo
-
-local function liveFruits()
-	local out = {}
-	for i in pairs(Fruits) do
-		if fruitAllowed(i) and adorneeOf(i) then out[i] = true end
-	end
-	return out
-end
-
-local function announceFruit(i)
-	if announcedFruit[i] then return end
-	task.wait(0.4)
-	if announcedFruit[i] or not fruitAllowed(i) then return end
-	announcedFruit[i] = true
-	local hrp, p = getHRP(), posOf(i)
-	local where = (hrp and p) and (" (%dm away)"):format(math.floor((p - hrp.Position).Magnitude)) or ""
-	if S.FruitNotify then report("Fruit spawned: " .. i.Name .. where, "good") end
-end
-
-Fruits, FruitInfo = makeTracker(fruitMatch, function(i) task.spawn(announceFruit, i) end, function()
-	local names, n = {}, 0
-	for i in pairs(liveFruits()) do
-		announcedFruit[i] = true
-		n += 1
-		if n <= 6 then names[#names + 1] = i.Name end
-	end
-	if n > 0 and S.FruitNotify then
-		report(("%d fruit(s) already on the map: %s"):format(n, table.concat(names, ", ")), "good")
-	end
-end)
-
-local function touch(part)
-	local hrp = getHRP()
-	if not (hrp and part) then return end
-	if Caps.firetouch then
-		pcall(firetouchinterest, hrp, part, 0)
-		pcall(firetouchinterest, hrp, part, 1)
-	end
-end
-
-local function firePrompts(root)
-	for _, d in ipairs(root:GetDescendants()) do
-		if d:IsA("ProximityPrompt") and Caps.prompt then
-			pcall(fireproximityprompt, d)
-		elseif d:IsA("ClickDetector") and type(fireclickdetector) == "function" then
-			pcall(fireclickdetector, d)
-		end
-	end
-end
-
-local function partsOf(c)
-	local out = {}
-	if c:IsA("BasePart") then out[1] = c end
-	for _, d in ipairs(c:GetDescendants()) do
-		if d:IsA("BasePart") then
-			out[#out + 1] = d
-			if #out >= 8 then break end
-		end
-	end
-	return out
-end
-
-local function nearestFromSet(set)
-	local hrp = getHRP()
-	if not hrp then return nil end
-	local best, bd
-	for i in pairs(set) do
-		if i.Parent then
-			local p = posOf(i)
-			if p then
-				local d = (p - hrp.Position).Magnitude
-				if not bd or d < bd then best, bd = i, d end
-			end
-		end
-	end
-	return best
-end
-
-local hopBusy, hopStarted = false, 0
-local function markVisited(id)
-	if type(id) ~= "string" or id == "" then return end
-	local arr = {}
-	for s in tostring(S.VisitedJobs):gmatch("[^,]+") do
-		if s ~= id then arr[#arr + 1] = s end
-	end
-	arr[#arr + 1] = id
-	while #arr > 40 do table.remove(arr, 1) end
-	S.VisitedJobs = table.concat(arr, ",")
-end
-
-local function findAndJoin()
-	local visited = {}
-	for s in tostring(S.VisitedJobs):gmatch("[^,]+") do visited[s] = true end
-	local base = ("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100"):format(game.PlaceId)
-	local cands, cursor = {}, ""
-	for _ = 1, 4 do
-		local body = httpGet(base .. (cursor ~= "" and ("&cursor=" .. cursor) or ""))
-		local ok, data = pcall(HttpService.JSONDecode, HttpService, body or "")
-		if not (ok and type(data) == "table" and type(data.data) == "table") then break end
-		for _, s in ipairs(data.data) do
-			if type(s.id) == "string" and s.id ~= game.JobId and not visited[s.id]
-				and type(s.playing) == "number" and type(s.maxPlayers) == "number"
-				and s.playing >= S.HopMin and s.playing <= S.HopMax and s.playing < s.maxPlayers then
-				cands[#cands + 1] = s.id
-			end
-		end
-		cursor = type(data.nextPageCursor) == "string" and data.nextPageCursor or ""
-		if cursor == "" or #cands >= 10 then break end
-	end
-	if #cands == 0 then
-		S.VisitedJobs = ""
-		return false, "no unvisited server found; visited list reset"
-	end
-	local id = cands[math.random(#cands)]
-	markVisited(id)
-	if S.FruitHop then S.FruitCollect = true end
-	pcall(saveConfig)
-	pcall(queueReload)
-	TeleportService:TeleportToPlaceInstance(game.PlaceId, id, LocalPlayer)
-	return true
-end
-
-local function hop()
-	if hopBusy and os.clock() - hopStarted < 30 then return false, "hop already in progress" end
-	hopBusy, hopStarted = true, os.clock()
-	local ok, a, b = pcall(findAndJoin)
-	if not ok then hopBusy = false return false, a end
-	if not a then hopBusy = false return false, b end
-	return true
-end
-
-track(TeleportService.TeleportInitFailed:Connect(function(player, result)
-	if player ~= LocalPlayer then return end
-	hopBusy = false
-	notify("Teleport failed: " .. tostring(result), "bad")
-end))
-
+local conns = {}
+local loops = {}
+local activeTween = nil
+local waterPart = nil
+local waterY = nil
+local lastHitId = nil
+local combo = 0
+local hooked = false
+local capturing = false
+local chestVisited = {}
+local fruitSkip = setmetatable({}, { __mode = "k" })
 local fruitTries = setmetatable({}, { __mode = "k" })
-local collecting = 0
+local setters = {}
 
-local function usableFruits()
-	local out, now = {}, os.clock()
-	for f in pairs(liveFruits()) do
-		local st = fruitTries[f]
-		if not (st and st.ignoreUntil > now) then out[f] = true end
-	end
-	return out
+local function trackConn(c)
+    conns[#conns + 1] = c
+    return c
 end
 
-local function collectFruit(f, active)
-	local p = posOf(f)
-	if not p then return false end
-	setStatus("Collecting: " .. f.Name)
-	local abort = function() return not active() or not f.Parent or isHeld(f) end
-	if not tweenTo(CFrame.new(p + Vector3.new(0, 3, 0)), S.TweenSpeed, abort) then return false end
-	local h = f:FindFirstChild("Handle") or adorneeOf(f)
-	touch(h)
-	for _, part in ipairs(partsOf(f)) do touch(part) end
-	firePrompts(f)
-	task.wait(0.6)
-	return (not f.Parent) or isHeld(f)
+local function spawnLoop(fn)
+    local runner = task and task.spawn or function(f) return coroutine.wrap(f)() end
+    local th = runner(function()
+        while genv.BFLiteActive do
+            local ok = pcall(fn)
+            if not ok then task.wait(0.2) end
+        end
+    end)
+    loops[#loops + 1] = th
+    return th
 end
 
-loop(0.5, function()
-	if S.FruitHop and not S.FruitCollect then
-		S.FruitCollect = true
-		if UI.bind.FruitCollect then UI.bind.FruitCollect(true) end
-		pcall(saveConfig)
-		notify("Fruit Hop enabled Auto Collect", "good")
-	end
+local function hrp()
+    local ch = LP.Character
+    return ch and ch:FindFirstChild("HumanoidRootPart")
+end
+
+local function hum()
+    local ch = LP.Character
+    return ch and ch:FindFirstChildOfClass("Humanoid")
+end
+
+local function commF()
+    local r = RS:FindFirstChild("Remotes")
+    return r and r:FindFirstChild("CommF_")
+end
+
+local function cancelTween()
+    if activeTween then
+        pcall(function() activeTween:Cancel() end)
+        activeTween = nil
+    end
+end
+
+-- Обход: твин с нулевой скоростью и noclip без Anchor (чтобы сервер не отклонял удары/действия)
+local function flyTo(pos, speed, waitArrived)
+    local root = hrp()
+    if not root then return end
+    cancelTween()
+    local spd = math.max(speed or 140, 20)
+    local dist = (root.Position - pos).Magnitude
+    local dur = math.clamp(dist / spd, 0.05, 60)
+    local tw = TweenService:Create(root, TweenInfo.new(dur, Enum.EasingStyle.Linear), { CFrame = CFrame.new(pos) })
+    activeTween = tw
+    tw.Completed:Connect(function()
+        if activeTween == tw then activeTween = nil end
+    end)
+    tw:Play()
+    if waitArrived then
+        task.wait(dur + 0.15)
+    end
+end
+
+trackConn(RunService.Heartbeat:Connect(function()
+    if activeTween then
+        local root = hrp()
+        if root then root.AssemblyLinearVelocity = Vector3.zero end
+        local ch = LP.Character
+        if ch then
+            for _, part in ipairs(ch:GetDescendants()) do
+                if part:IsA("BasePart") and part.CanCollide then
+                    part.CanCollide = false
+                end
+            end
+        end
+    end
+end))
+
+-- Walk on Water (обход с платформой под ногами при плавании)
+trackConn(RunService.Heartbeat:Connect(function()
+    local root = hrp()
+    local h = hum()
+    if State.walkWater and root and h then
+        local swimming = (h:GetState() == Enum.HumanoidStateType.Swimming)
+        if swimming and not waterPart then
+            waterPart = Instance.new("Part")
+            waterPart.Size = Vector3.new(30, 1, 30)
+            waterPart.Anchored = true
+            waterPart.CanCollide = true
+            waterPart.Transparency = 1
+            waterPart.Parent = workspace
+            waterY = root.Position.Y - 1
+        end
+        if waterPart and waterY then
+            waterPart.Position = Vector3.new(root.Position.X, waterY, root.Position.Z)
+            if root.Position.Y < waterY + 1 then
+                root.CFrame = CFrame.new(root.Position.X, waterY + 3, root.Position.Z)
+            end
+        end
+    elseif waterPart then
+        waterPart:Destroy()
+        waterPart = nil
+        waterY = nil
+    end
+end))
+
+-- Speed буст в RenderStepped, чтобы перебивать сброс от контроллера
+trackConn(RunService.RenderStepped:Connect(function()
+    local h = hum()
+    if h and State.speedOn then
+        h.WalkSpeed = State.walkSpeed
+    end
+end))
+
+-- Сохранение и загрузка состояния
+local function serializeState()
+    return {
+        autoFruit = State.autoFruit,
+        autoStore = State.autoStore,
+        autoChest = State.autoChest,
+        speedOn = State.speedOn,
+        walkSpeed = State.walkSpeed,
+        walkWater = State.walkWater,
+        pvpAutoAttack = State.pvpAutoAttack,
+        pvpRange = State.pvpRange,
+        pvpFast = State.pvpFast,
+        pvpAura = State.pvpAura,
+        pvpAuraRange = State.pvpAuraRange,
+        pvpLos = State.pvpLos,
+        pvpAim = State.pvpAim,
+        pvpAimSmooth = State.pvpAimSmooth,
+        pvpSkills = State.pvpSkills,
+        pvpIntervalMs = State.pvpIntervalMs,
+        pvpKeys = State.pvpKeys,
+        autoSave = State.autoSave,
+        autoStartOnRejoin = State.autoStartOnRejoin,
+    }
+end
+
+local function saveState()
+    if not writefile then return false end
+    local ok, encoded = pcall(function() return HttpService:JSONEncode(serializeState()) end)
+    if not ok then return false end
+    return pcall(writefile, CFG_FILE, encoded)
+end
+
+local function applySavedState(data)
+    if type(data) ~= "table" then return end
+    for k, v in pairs(data) do
+        if State[k] ~= nil then
+            State[k] = v
+        end
+    end
+    for key, fn in pairs(setters) do
+        pcall(fn, State[key])
+    end
+end
+
+local function loadState()
+    if not (isfile and readfile) then return false end
+    local ok, exists = pcall(isfile, CFG_FILE)
+    if not (ok and exists) then return false end
+    local rok, raw = pcall(readfile, CFG_FILE)
+    if not (rok and raw) then return false end
+    local dok, data = pcall(function() return HttpService:JSONDecode(raw) end)
+    if dok and type(data) == "table" then
+        applySavedState(data)
+        return true
+    end
+    return false
+end
+
+local function markDirty()
+    if State.autoSave then
+        saveState()
+    end
+end
+
+-- Автозапуск при перезаходе / телепорте между серверами
+local function setupAutoRejoin()
+    local qot = queue_on_teleport or (syn and syn.queue_on_teleport)
+    if not qot then return end
+    local bootstrap = [[
+        if not game:IsLoaded() then game.Loaded:Wait() end
+        task.wait(1.5)
+        local g = (getgenv and getgenv()) or _G
+        if g.BFLiteAutoStart then g.BFLiteAutoStart() end
+    ]]
+    pcall(qot, bootstrap)
+end
+
+-- AUTO FRUIT + STORE
+local function fruitPart(tool)
+    return tool:FindFirstChild("Handle") or tool:FindFirstChildWhichIsA("BasePart")
+end
+
+local function getGroundFruits()
+    local list = {}
+    for _, obj in ipairs(workspace:GetChildren()) do
+        if obj:IsA("Tool") and (obj:GetAttribute("OriginalName") or obj.Name:find("-")) and fruitPart(obj) then
+            list[#list + 1] = obj
+        end
+    end
+    return list
+end
+
+local function nearestFruit()
+    local root = hrp()
+    local bestTool, bestPart, bestDist
+    for _, f in ipairs(getGroundFruits()) do
+        if not fruitSkip[f] then
+            local p = fruitPart(f)
+            if p then
+                local d = root and (p.Position - root.Position).Magnitude or 0
+                if not bestDist or d < bestDist then
+                    bestTool, bestPart, bestDist = f, p, d
+                end
+            end
+        end
+    end
+    return bestTool, bestPart
+end
+
+local function storeHeldFruits()
+    local c = commF()
+    if not c then return end
+    local pools = {}
+    if LP.Character then pools[#pools + 1] = LP.Character end
+    local bp = LP:FindFirstChild("Backpack")
+    if bp then pools[#pools + 1] = bp end
+    for _, pool in ipairs(pools) do
+        for _, item in ipairs(pool:GetChildren()) do
+            if item:IsA("Tool") then
+                local orig = item:GetAttribute("OriginalName")
+                if orig and tostring(orig):find("-") then
+                    pcall(function() c:InvokeServer("StoreFruit", orig, item) end)
+                end
+            end
+        end
+    end
+end
+
+spawnLoop(function()
+    if not State.autoFruit then
+        task.wait(0.4)
+        return
+    end
+    local f, part = nearestFruit()
+    if f and part then
+        fruitTries[f] = (fruitTries[f] or 0) + 1
+        if fruitTries[f] > 6 then
+            fruitSkip[f] = true
+        else
+            flyTo(part.Position, 160, true)
+        end
+        task.wait(0.35)
+    else
+        task.wait(0.8)
+    end
 end)
 
-loop(0.4, function()
-	if not (S.FruitCollect or S.FruitHop) then return end
-	local hrp, hum = getHRP(), getHum()
-	if not hrp or not hum or hum.Health <= 0 then return end
-	local f = nearestFromSet(usableFruits())
-	if not f then
-		setStatus(S.FruitHop and "Scanning for fruits..." or "Idle (Fruit Collect ON)")
-		return
-	end
-	local name = f.Name
-	collecting += 1
-	local ok, err = pcall(function()
-		local got = collectFruit(f, function() return S.FruitCollect or S.FruitHop end)
-		if got then
-			announcedFruit[f] = true
-			notify("Collected: " .. name, "good")
-			if GameData.Calls.StoreFruit then
-				invokeCall(GameData.Calls.StoreFruit, { ["{FRUIT}"] = name })
-			end
-		else
-			local st = fruitTries[f] or { n = 0, ignoreUntil = 0 }
-			st.n += 1
-			if f.Parent and st.n >= 3 then
-				st.n = 0
-				st.ignoreUntil = os.clock() + 60
-			end
-			fruitTries[f] = st
-		end
-	end)
-	collecting -= 1
-	if not ok then warnOnce(err) end
+spawnLoop(function()
+    if not State.autoStore then
+        task.wait(0.8)
+        return
+    end
+    storeHeldFruits()
+    task.wait(2)
 end)
 
-local joinClock, lastFruitHop = os.clock(), 0
-loop(1, function()
-	if not S.FruitHop then return end
-	local hrp, hum = getHRP(), getHum()
-	if not hrp or not hum or hum.Health <= 0 then return end
-	local since = os.clock() - joinClock
-	if not FruitInfo.ready and since < 40 then return end
-	if since < S.FruitScanWait or collecting > 0 then return end
-	if next(usableFruits()) ~= nil then return end
-	if os.clock() - lastFruitHop < 12 then return end
-	lastFruitHop = os.clock()
-	setStatus("No fruit here -> Hopping...")
-	notify("No fruit in this server, hopping.")
-	local ok, msg = hop()
-	if not ok then notify("Fruit hop: " .. tostring(msg), "bad") end
+-- AUTO CHEST
+local function getChests()
+    local list = {}
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if d:IsA("Model") and (d.Name:match("^Chest%d*$") or d.Name == "SilverChest") and not chestVisited[d] then
+            local ok, piv = pcall(function() return d:GetPivot().Position end)
+            if ok and piv then
+                list[#list + 1] = { model = d, pos = piv }
+            end
+        end
+    end
+    return list
+end
+
+spawnLoop(function()
+    if not State.autoChest then
+        task.wait(0.4)
+        return
+    end
+    local root = hrp()
+    if not root then
+        task.wait(0.6)
+        return
+    end
+    local chests = getChests()
+    if #chests == 0 then
+        chestVisited = {}
+        task.wait(2.5)
+        return
+    end
+    table.sort(chests, function(a, b)
+        return (a.pos - root.Position).Magnitude < (b.pos - root.Position).Magnitude
+    end)
+    local target = chests[1]
+    flyTo(target.pos + Vector3.new(0, 3, 0), 150, true)
+    chestVisited[target.model] = true
+    task.wait(1.2)
 end)
 
-local fruitEsp = {}
-local function clearFruitEsp(inst)
-	local e = fruitEsp[inst]
-	if not e then return end
-	pcall(function() e.gui:Destroy() end)
-	if e.hl then pcall(function() e.hl:Destroy() end) end
-	fruitEsp[inst] = nil
+-- PVP (Attack, Aura, hitId capture, Aimbot, Auto Skills)
+local function getCombatRemotes()
+    local mods = RS:FindFirstChild("Modules")
+    local net = mods and mods:FindFirstChild("Net")
+    if not net then return end
+    return net:FindFirstChild("RE/RegisterAttack"), net:FindFirstChild("RE/RegisterHit")
 end
 
-local function pickContainer()
-	if Caps.gethui then
-		local ok, h = pcall(gethui)
-		if ok and typeof(h) == "Instance" then return h end
-	end
-	return LocalPlayer:WaitForChild("PlayerGui")
+local function isFishingRod(tool)
+    if not tool then return false end
+    local tip = tool.ToolTip
+    return (tip and (tostring(tip):find("Fishing") or tostring(tip):find("Rod"))) or tool.Name:find("Rod") ~= nil
 end
 
-local guiParent = pickContainer()
-local guiRoot = Instance.new("ScreenGui")
-guiRoot.Name = "FruitHubUI_" .. HttpService:GenerateGUID(false):sub(1, 8)
-guiRoot.ResetOnSpawn = false
-guiRoot.IgnoreGuiInset = true
-guiRoot.DisplayOrder = 999
-guiRoot.Parent = guiParent
-onCleanup(function() guiRoot:Destroy() end)
+local function ensureNotRod()
+    local ch = LP.Character
+    local eq = ch and ch:FindFirstChildOfClass("Tool")
+    if eq and isFishingRod(eq) then
+        local h = ch:FindFirstChildOfClass("Humanoid")
+        if h then pcall(function() h:UnequipTools() end) end
+    end
+end
 
-local espFolder = Instance.new("Folder")
-espFolder.Name = "FruitESP"
-espFolder.Parent = guiRoot
+local function installHitCapture()
+    if hooked then return end
+    if not (hookmetamethod and getnamecallmethod and checkcaller and newcclosure) then return end
+    local _, regHit = getCombatRemotes()
+    capturing = true
+    local old
+    old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+        if capturing and not checkcaller() and getnamecallmethod() == "FireServer" and self == regHit then
+            local a = table.pack(...)
+            if a[4] ~= nil then
+                lastHitId = a[4]
+            elseif a.n == 1 and type(a[1]) == "string" then
+                lastHitId = a[1]
+            end
+        end
+        return old(self, ...)
+    end))
+    hooked = true
+end
 
-loop(0.25, function()
-	local cam = Workspace.CurrentCamera
-	local cpos = cam and cam.CFrame.Position
-	local active = {}
-	if S.ESPFruits and cpos then
-		for inst in pairs(liveFruits()) do
-			local a = adorneeOf(inst)
-			if a and a.Parent then
-				active[inst] = { a = a, d = (a.Position - cpos).Magnitude }
-			end
-		end
-	end
-	for inst, e in pairs(fruitEsp) do
-		local item = active[inst]
-		if not item or e.adornee ~= item.a then clearFruitEsp(inst) end
-	end
-	for inst, item in pairs(active) do
-		local e = fruitEsp[inst]
-		if not e then
-			local bb = Instance.new("BillboardGui")
-			bb.AlwaysOnTop = true
-			bb.Size = UDim2.fromOffset(180, 36)
-			bb.StudsOffset = Vector3.new(0, 3, 0)
-			bb.ResetOnSpawn = false
-			bb.Adornee = item.a
-			bb.Parent = espFolder
+installHitCapture()
 
-			local lbl = Instance.new("TextLabel")
-			lbl.Size = UDim2.fromScale(1, 1)
-			lbl.BackgroundTransparency = 1
-			lbl.Font = Enum.Font.GothamBold
-			lbl.TextSize = 13
-			lbl.TextColor3 = Color3.fromRGB(255, 180, 60)
-			lbl.TextStrokeTransparency = 0.2
-			lbl.Parent = bb
+local function hasLos(fromPos, part, ignoreModel)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = { LP.Character, ignoreModel }
+    return workspace:Raycast(fromPos, part.Position - fromPos, params) == nil
+end
 
-			local hl = Instance.new("Highlight")
-			hl.Adornee = inst:IsA("Model") and inst or item.a
-			hl.FillColor = Color3.fromRGB(255, 170, 60)
-			hl.OutlineColor = Color3.new(1, 1, 1)
-			hl.FillTransparency = 0.4
-			hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-			hl.Parent = espFolder
+local function nearestPlayerChar(maxRange)
+    local root = hrp()
+    if not root then return end
+    local best, bestDist
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LP and plr.Character then
+            local ph = plr.Character:FindFirstChild("HumanoidRootPart")
+            local pHum = plr.Character:FindFirstChildOfClass("Humanoid")
+            if ph and pHum and pHum.Health > 0 then
+                local d = (ph.Position - root.Position).Magnitude
+                if (not maxRange or d <= maxRange) and (not bestDist or d < bestDist) then
+                    best, bestDist = plr.Character, d
+                end
+            end
+        end
+    end
+    return best
+end
 
-			e = { gui = bb, label = lbl, adornee = item.a, hl = hl }
-			fruitEsp[inst] = e
-		end
-		e.label.Text = ("%s [%dm]"):format(inst.Name, math.floor(item.d))
-	end
+local function attackChar(targetChar)
+    ensureNotRod()
+    local regAtk, regHit = getCombatRemotes()
+    if not (regAtk and regHit and targetChar) then return end
+    local part = targetChar:FindFirstChild("HumanoidRootPart") or targetChar.PrimaryPart or targetChar:FindFirstChildWhichIsA("BasePart")
+    if not part then return end
+    combo = (combo % 4) + 1
+    regAtk:FireServer(0.4, combo)
+    regHit:FireServer(part, {}, nil, lastHitId)
+end
+
+local function attackManyChars(list)
+    ensureNotRod()
+    local regAtk, regHit = getCombatRemotes()
+    if not (regAtk and regHit) or #list == 0 then return end
+    combo = (combo % 4) + 1
+    regAtk:FireServer(0.4, combo)
+    for _, ch in ipairs(list) do
+        local part = ch:FindFirstChild("HumanoidRootPart") or ch.PrimaryPart
+        if part then
+            regHit:FireServer(part, {}, nil, lastHitId)
+        end
+    end
+end
+
+spawnLoop(function()
+    if not State.pvpAutoAttack then
+        task.wait(0.2)
+        return
+    end
+    local root = hrp()
+    if root then
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LP and plr.Character then
+                local ph = plr.Character:FindFirstChild("HumanoidRootPart")
+                local pHum = plr.Character:FindFirstChildOfClass("Humanoid")
+                if ph and pHum and pHum.Health > 0 and (ph.Position - root.Position).Magnitude <= State.pvpRange then
+                    attackChar(plr.Character)
+                end
+            end
+        end
+    end
+    task.wait(State.pvpFast and 0.08 or 0.18)
 end)
 
-onCleanup(function()
-	for inst in pairs(fruitEsp) do clearFruitEsp(inst) end
+spawnLoop(function()
+    if not State.pvpAura then
+        task.wait(0.2)
+        return
+    end
+    local root = hrp()
+    if root then
+        local targets = {}
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LP and plr.Character then
+                local ph = plr.Character:FindFirstChild("HumanoidRootPart")
+                local pHum = plr.Character:FindFirstChildOfClass("Humanoid")
+                if ph and pHum and pHum.Health > 0 and (ph.Position - root.Position).Magnitude <= State.pvpAuraRange then
+                    if not State.pvpLos or hasLos(root.Position, ph, plr.Character) then
+                        targets[#targets + 1] = plr.Character
+                    end
+                end
+            end
+        end
+        attackManyChars(targets)
+    end
+    task.wait(State.pvpFast and 0.08 or 0.18)
 end)
 
-local function corner(o, r)
-	local c = Instance.new("UICorner")
-	c.CornerRadius = UDim.new(0, r or 8)
-	c.Parent = o
-	return c
-end
-
-local toggleBtn = Instance.new("TextButton")
-toggleBtn.Size = UDim2.fromOffset(92, 32)
-toggleBtn.Position = UDim2.new(0.5, -46, 0, 14)
-toggleBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 48)
-toggleBtn.TextColor3 = Color3.fromRGB(240, 240, 250)
-toggleBtn.Font = Enum.Font.GothamBold
-toggleBtn.TextSize = 12
-toggleBtn.Text = "Fruit Menu"
-toggleBtn.Parent = guiRoot
-corner(toggleBtn, 8)
-
-local panel = Instance.new("Frame")
-panel.Size = UDim2.fromOffset(250, 275)
-panel.Position = UDim2.new(0.5, -125, 0, 54)
-panel.BackgroundColor3 = Color3.fromRGB(22, 22, 30)
-panel.BorderSizePixel = 0
-panel.Visible = true
-panel.Parent = guiRoot
-corner(panel, 10)
-
-local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -16, 0, 28)
-title.Position = UDim2.fromOffset(8, 4)
-title.BackgroundTransparency = 1
-title.Text = "Fruit Auto & Hop"
-title.TextColor3 = Color3.fromRGB(255, 190, 80)
-title.Font = Enum.Font.GothamBold
-title.TextSize = 14
-title.TextXAlignment = Enum.TextXAlignment.Left
-title.Parent = panel
-
-local statusLbl = Instance.new("TextLabel")
-statusLbl.Size = UDim2.new(1, -16, 0, 20)
-statusLbl.Position = UDim2.fromOffset(8, 28)
-statusLbl.BackgroundTransparency = 1
-statusLbl.Text = "Status: Ready"
-statusLbl.TextColor3 = Color3.fromRGB(165, 165, 185)
-statusLbl.Font = Enum.Font.Gotham
-statusLbl.TextSize = 11
-statusLbl.TextXAlignment = Enum.TextXAlignment.Left
-statusLbl.Parent = panel
-UI.setStatus = function(t) statusLbl.Text = "Status: " .. t end
-
-local list = Instance.new("Frame")
-list.Size = UDim2.new(1, -16, 1, -56)
-list.Position = UDim2.fromOffset(8, 52)
-list.BackgroundTransparency = 1
-list.Parent = panel
-
-local layout = Instance.new("UIListLayout")
-layout.Padding = UDim.new(0, 6)
-layout.SortOrder = Enum.SortOrder.LayoutOrder
-layout.Parent = list
-
-local order = 0
-local function addToggle(labelText, key)
-	order += 1
-	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.new(1, 0, 0, 30)
-	btn.LayoutOrder = order
-	btn.Font = Enum.Font.GothamMedium
-	btn.TextSize = 12
-	btn.TextColor3 = Color3.fromRGB(245, 245, 255)
-	btn.Parent = list
-	corner(btn, 7)
-
-	local function paint(v)
-		btn.Text = ("%s: %s"):format(labelText, v and "ON" or "OFF")
-		btn.BackgroundColor3 = v and Color3.fromRGB(55, 135, 85) or Color3.fromRGB(36, 36, 48)
-	end
-
-	UI.bind[key] = paint
-	paint(S[key])
-
-	btn.MouseButton1Click:Connect(function()
-		S[key] = not S[key]
-		if key == "FruitHop" and S.FruitHop then
-			S.FruitCollect = true
-			if UI.bind.FruitCollect then UI.bind.FruitCollect(true) end
-		end
-		paint(S[key])
-		pcall(saveConfig)
-	end)
-end
-
-local function addAction(labelText, fn)
-	order += 1
-	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.new(1, 0, 0, 30)
-	btn.LayoutOrder = order
-	btn.BackgroundColor3 = Color3.fromRGB(48, 48, 66)
-	btn.TextColor3 = Color3.fromRGB(245, 245, 255)
-	btn.Font = Enum.Font.GothamMedium
-	btn.TextSize = 12
-	btn.Text = labelText
-	btn.Parent = list
-	corner(btn, 7)
-	btn.MouseButton1Click:Connect(fn)
-end
-
-addToggle("Fruit Hop (Auto Collect)", "FruitHop")
-addToggle("Auto Collect Fruit", "FruitCollect")
-addToggle("Fruit Notify", "FruitNotify")
-addToggle("Fruit ESP", "ESPFruits")
-
-addAction("Hop Now", function()
-	if S.FruitHop then
-		S.FruitCollect = true
-		if UI.bind.FruitCollect then UI.bind.FruitCollect(true) end
-	end
-	pcall(saveConfig)
-	local ok, err = hop()
-	if not ok then notify("Hop error: " .. tostring(err), "bad") end
+spawnLoop(function()
+    if not State.pvpSkills then
+        task.wait(0.25)
+        return
+    end
+    for _, keyName in ipairs({ "Z", "X", "C", "V", "F" }) do
+        if not State.pvpSkills then break end
+        if State.pvpKeys[keyName] then
+            local kc = Enum.KeyCode[keyName]
+            if kc then
+                pcall(function()
+                    VIM:SendKeyEvent(true, kc, false, game)
+                    task.wait(0.03)
+                    VIM:SendKeyEvent(false, kc, false, game)
+                end)
+            end
+        end
+    end
+    task.wait(math.max((State.pvpIntervalMs or 250) / 1000, 0.08))
 end)
 
-addAction("Save Config", function()
-	local ok = saveConfig()
-	notify(ok and "Config saved" or "Save failed", ok and "good" or "bad")
+trackConn(RunService.RenderStepped:Connect(function()
+    if not State.pvpAim then return end
+    local cam = workspace.CurrentCamera
+    local ch = nearestPlayerChar(250)
+    local ph = ch and ch:FindFirstChild("HumanoidRootPart")
+    if cam and ph then
+        cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(cam.CFrame.Position, ph.Position), State.pvpAimSmooth)
+    end
+end))
+
+-- ПРОСТОЕ МЕНЮ (Auto / PVP / Save)
+local host = (gethui and gethui()) or game:GetService("CoreGui")
+local gui = Instance.new("ScreenGui")
+gui.Name = "BFLiteUI"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.Parent = host
+
+local function makeCorner(inst, r)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, r or 6)
+    c.Parent = inst
+    return c
+end
+
+local rootFrame = Instance.new("Frame")
+rootFrame.Size = UDim2.fromOffset(420, 310)
+rootFrame.Position = UDim2.fromScale(0.5, 0.5)
+rootFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+rootFrame.BackgroundColor3 = Color3.fromRGB(28, 28, 32)
+rootFrame.BorderSizePixel = 0
+rootFrame.Parent = gui
+makeCorner(rootFrame, 8)
+
+local topBar = Instance.new("Frame")
+topBar.Size = UDim2.new(1, 0, 0, 36)
+topBar.BackgroundColor3 = Color3.fromRGB(38, 38, 44)
+topBar.BorderSizePixel = 0
+topBar.Parent = rootFrame
+makeCorner(topBar, 8)
+
+local titleLbl = Instance.new("TextLabel")
+titleLbl.Text = "BF Lite"
+titleLbl.Font = Enum.Font.GothamBold
+titleLbl.TextSize = 14
+titleLbl.TextColor3 = Color3.fromRGB(235, 60, 75)
+titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+titleLbl.BackgroundTransparency = 1
+titleLbl.Size = UDim2.new(1, -90, 1, 0)
+titleLbl.Position = UDim2.fromOffset(12, 0)
+titleLbl.Parent = topBar
+
+local function makeTopBtn(txt, xOff, col)
+    local b = Instance.new("TextButton")
+    b.Text = txt
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 12
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.BackgroundColor3 = col
+    b.BorderSizePixel = 0
+    b.Size = UDim2.fromOffset(24, 22)
+    b.Position = UDim2.new(1, xOff, 0.5, -11)
+    b.Parent = topBar
+    makeCorner(b, 5)
+    return b
+end
+
+local minBtn = makeTopBtn("-", -56, Color3.fromRGB(90, 90, 100))
+local offBtn = makeTopBtn("X", -28, Color3.fromRGB(190, 55, 65))
+
+-- Перетаскивание окна
+do
+    local dragging, dragStart, startPos
+    trackConn(topBar.InputBegan:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+            dragging, dragStart, startPos = true, inp.Position, rootFrame.Position
+        end
+    end))
+    trackConn(UIS.InputChanged:Connect(function(inp)
+        if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType.Touch) then
+            local delta = inp.Position - dragStart
+            rootFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end))
+    trackConn(UIS.InputEnded:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end))
+end
+
+local body = Instance.new("Frame")
+body.Size = UDim2.new(1, 0, 1, -36)
+body.Position = UDim2.fromOffset(0, 36)
+body.BackgroundTransparency = 1
+body.Parent = rootFrame
+
+local tabBar = Instance.new("Frame")
+tabBar.Size = UDim2.new(1, 0, 0, 32)
+tabBar.BackgroundColor3 = Color3.fromRGB(33, 33, 38)
+tabBar.BorderSizePixel = 0
+tabBar.Parent = body
+
+local tabLayout = Instance.new("UIListLayout")
+tabLayout.FillDirection = Enum.FillDirection.Horizontal
+tabLayout.Padding = UDim.new(0, 6)
+tabLayout.Parent = tabBar
+
+local tabPad = Instance.new("UIPadding")
+tabPad.PaddingLeft = UDim.new(0, 8)
+tabPad.PaddingTop = UDim.new(0, 4)
+tabPad.Parent = tabBar
+
+local pagesWrap = Instance.new("Frame")
+pagesWrap.Size = UDim2.new(1, 0, 1, -32)
+pagesWrap.Position = UDim2.fromOffset(0, 32)
+pagesWrap.BackgroundTransparency = 1
+pagesWrap.Parent = body
+
+local pages = {}
+local tabBtns = {}
+
+local function selectTab(name)
+    for n, pg in pairs(pages) do
+        pg.Visible = (n == name)
+    end
+    for n, tb in pairs(tabBtns) do
+        tb.BackgroundColor3 = (n == name) and Color3.fromRGB(214, 48, 60) or Color3.fromRGB(50, 50, 58)
+    end
+end
+
+local function createPage(name, order)
+    local tb = Instance.new("TextButton")
+    tb.Text = name
+    tb.Font = Enum.Font.GothamBold
+    tb.TextSize = 12
+    tb.TextColor3 = Color3.new(1, 1, 1)
+    tb.BackgroundColor3 = Color3.fromRGB(50, 50, 58)
+    tb.BorderSizePixel = 0
+    tb.Size = UDim2.fromOffset(90, 24)
+    tb.LayoutOrder = order
+    tb.Parent = tabBar
+    makeCorner(tb, 5)
+    tabBtns[name] = tb
+
+    local sf = Instance.new("ScrollingFrame")
+    sf.Size = UDim2.new(1, 0, 1, 0)
+    sf.BackgroundTransparency = 1
+    sf.BorderSizePixel = 0
+    sf.ScrollBarThickness = 3
+    sf.CanvasSize = UDim2.new()
+    sf.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    sf.Visible = false
+    sf.Parent = pagesWrap
+    pages[name] = sf
+
+    local ll = Instance.new("UIListLayout")
+    ll.Padding = UDim.new(0, 6)
+    ll.SortOrder = Enum.SortOrder.LayoutOrder
+    ll.Parent = sf
+
+    local pad = Instance.new("UIPadding")
+    pad.PaddingTop = UDim.new(0, 8)
+    pad.PaddingLeft = UDim.new(0, 10)
+    pad.PaddingRight = UDim.new(0, 10)
+    pad.PaddingBottom = UDim.new(0, 8)
+    pad.Parent = sf
+
+    tb.MouseButton1Click:Connect(function() selectTab(name) end)
+    return sf
+end
+
+local function addToggle(page, label, stateKey, onChange)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 32)
+    row.BackgroundColor3 = Color3.fromRGB(40, 40, 46)
+    row.BorderSizePixel = 0
+    row.Parent = page
+    makeCorner(row, 6)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Text = label
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 12
+    lbl.TextColor3 = Color3.fromRGB(238, 238, 242)
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.BackgroundTransparency = 1
+    lbl.Size = UDim2.new(1, -76, 1, 0)
+    lbl.Position = UDim2.fromOffset(10, 0)
+    lbl.Parent = row
+
+    local btn = Instance.new("TextButton")
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 11
+    btn.TextColor3 = Color3.new(1, 1, 1)
+    btn.BorderSizePixel = 0
+    btn.Size = UDim2.fromOffset(56, 22)
+    btn.Position = UDim2.new(1, -64, 0.5, -11)
+    btn.Parent = row
+    makeCorner(btn, 5)
+
+    local function syncVisual(val)
+        val = val and true or false
+        State[stateKey] = val
+        btn.Text = val and "ON" or "OFF"
+        btn.BackgroundColor3 = val and Color3.fromRGB(55, 165, 95) or Color3.fromRGB(95, 95, 105)
+    end
+
+    setters[stateKey] = function(val)
+        syncVisual(val)
+        if onChange then onChange(val) end
+    end
+
+    btn.MouseButton1Click:Connect(function()
+        local nextVal = not State[stateKey]
+        syncVisual(nextVal)
+        if onChange then onChange(nextVal) end
+        markDirty()
+    end)
+
+    syncVisual(State[stateKey])
+end
+
+local function addNumberBox(page, label, stateKey, minVal, maxVal, onChange)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 32)
+    row.BackgroundColor3 = Color3.fromRGB(40, 40, 46)
+    row.BorderSizePixel = 0
+    row.Parent = page
+    makeCorner(row, 6)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Text = label
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 12
+    lbl.TextColor3 = Color3.fromRGB(238, 238, 242)
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.BackgroundTransparency = 1
+    lbl.Size = UDim2.new(1, -86, 1, 0)
+    lbl.Position = UDim2.fromOffset(10, 0)
+    lbl.Parent = row
+
+    local box = Instance.new("TextBox")
+    box.Text = tostring(State[stateKey])
+    box.Font = Enum.Font.GothamBold
+    box.TextSize = 12
+    box.TextColor3 = Color3.new(1, 1, 1)
+    box.BackgroundColor3 = Color3.fromRGB(58, 58, 66)
+    box.BorderSizePixel = 0
+    box.Size = UDim2.fromOffset(66, 22)
+    box.Position = UDim2.new(1, -74, 0.5, -11)
+    box.ClearTextOnFocus = false
+    box.Parent = row
+    makeCorner(box, 5)
+
+    local function applyNum(raw)
+        local n = tonumber(raw)
+        if not n then
+            box.Text = tostring(State[stateKey])
+            return
+        end
+        n = math.clamp(n, minVal, maxVal)
+        State[stateKey] = n
+        box.Text = tostring(n)
+        if onChange then onChange(n) end
+    end
+
+    setters[stateKey] = function(val)
+        State[stateKey] = val
+        box.Text = tostring(val)
+        if onChange then onChange(val) end
+    end
+
+    box.FocusLost:Connect(function()
+        applyNum(box.Text)
+        markDirty()
+    end)
+end
+
+local autoPage = createPage("Auto", 1)
+local pvpPage = createPage("PVP", 2)
+local cfgPage = createPage("Save", 3)
+selectTab("Auto")
+
+-- Вкладка Auto: Fruit, Chest, Speed
+addToggle(autoPage, "Auto Fruit (сбор с земли)", "autoFruit", function(on)
+    if not on then cancelTween() end
+end)
+addToggle(autoPage, "Auto Store Fruit (в инвентарь)", "autoStore", nil)
+addToggle(autoPage, "Auto Chest (сбор сундуков)", "autoChest", function(on)
+    if not on then cancelTween() end
+end)
+addToggle(autoPage, "Speed Boost", "speedOn", function(on)
+    local h = hum()
+    if h and not on then h.WalkSpeed = 16 end
+end)
+addNumberBox(autoPage, "Walk Speed (16-300)", "walkSpeed", 16, 300, nil)
+addToggle(autoPage, "Walk on Water", "walkWater", function(on)
+    if not on and waterPart then
+        waterPart:Destroy()
+        waterPart = nil
+        waterY = nil
+    end
 end)
 
-toggleBtn.MouseButton1Click:Connect(function()
-	panel.Visible = not panel.Visible
+-- Вкладка PVP
+addToggle(pvpPage, "PVP Auto Attack (игроки рядом)", "pvpAutoAttack", nil)
+addNumberBox(pvpPage, "PVP Range (10-200)", "pvpRange", 10, 200, nil)
+addToggle(pvpPage, "Fast Attack (мин. задержка)", "pvpFast", nil)
+addToggle(pvpPage, "Kill Aura (игроки в радиусе)", "pvpAura", nil)
+addNumberBox(pvpPage, "Aura Range (10-200)", "pvpAuraRange", 10, 200, nil)
+addToggle(pvpPage, "Line of Sight (проверка стен)", "pvpLos", nil)
+addToggle(pvpPage, "Aimbot (наводка камеры)", "pvpAim", nil)
+addToggle(pvpPage, "Auto Skills (Z / X)", "pvpSkills", nil)
+addNumberBox(pvpPage, "Skills Interval ms (100-1000)", "pvpIntervalMs", 100, 1000, nil)
+
+-- Вкладка Save / Auto-Rejoin
+addToggle(cfgPage, "Автосохранение при переключении", "autoSave", function(on)
+    if on then saveState() end
+end)
+addToggle(cfgPage, "Автозапуск при перезаходе", "autoStartOnRejoin", function(on)
+    if on then setupAutoRejoin() end
 end)
 
-local toastHolder = Instance.new("Frame")
-toastHolder.Size = UDim2.fromOffset(250, 180)
-toastHolder.Position = UDim2.new(1, -262, 0, 20)
-toastHolder.BackgroundTransparency = 1
-toastHolder.Parent = guiRoot
+local saveNowBtn = Instance.new("TextButton")
+saveNowBtn.Text = "Сохранить сейчас"
+saveNowBtn.Font = Enum.Font.GothamBold
+saveNowBtn.TextSize = 12
+saveNowBtn.TextColor3 = Color3.new(1, 1, 1)
+saveNowBtn.BackgroundColor3 = Color3.fromRGB(214, 48, 60)
+saveNowBtn.BorderSizePixel = 0
+saveNowBtn.Size = UDim2.new(1, 0, 0, 32)
+saveNowBtn.Parent = cfgPage
+makeCorner(saveNowBtn, 6)
+saveNowBtn.MouseButton1Click:Connect(function()
+    saveState()
+    setupAutoRejoin()
+end)
 
-local toastLayout = Instance.new("UIListLayout")
-toastLayout.Padding = UDim.new(0, 6)
-toastLayout.VerticalAlignment = Enum.VerticalAlignment.Top
-toastLayout.HorizontalAlignment = Enum.HorizontalAlignment.Right
-toastLayout.Parent = toastHolder
+-- Кнопки свернуть и выключить скрипт
+minBtn.MouseButton1Click:Connect(function()
+    State.minimized = not State.minimized
+    body.Visible = not State.minimized
+    rootFrame.Size = State.minimized and UDim2.fromOffset(420, 36) or UDim2.fromOffset(420, 310)
+end)
 
-function UI.notify(text, kind)
-	if Unloaded then return end
-	local f = Instance.new("Frame")
-	f.Size = UDim2.fromOffset(240, 34)
-	f.BackgroundColor3 = kind == "bad" and Color3.fromRGB(120, 35, 45)
-		or kind == "good" and Color3.fromRGB(30, 95, 55)
-		or Color3.fromRGB(35, 35, 50)
-	f.BorderSizePixel = 0
-	f.Parent = toastHolder
-	corner(f, 7)
-
-	local lbl = Instance.new("TextLabel")
-	lbl.Size = UDim2.new(1, -12, 1, 0)
-	lbl.Position = UDim2.fromOffset(6, 0)
-	lbl.BackgroundTransparency = 1
-	lbl.Text = tostring(text)
-	lbl.TextColor3 = Color3.new(1, 1, 1)
-	lbl.Font = Enum.Font.GothamMedium
-	lbl.TextSize = 11
-	lbl.TextWrapped = true
-	lbl.Parent = f
-
-	task.delay(3.5, function()
-		if f.Parent then f:Destroy() end
-	end)
+local function fullUnload()
+    genv.BFLiteActive = false
+    capturing = false
+    cancelTween()
+    if waterPart then
+        waterPart:Destroy()
+        waterPart = nil
+    end
+    local h = hum()
+    if h then h.WalkSpeed = 16 end
+    for _, c in ipairs(conns) do
+        pcall(function() c:Disconnect() end)
+    end
+    conns = {}
+    for _, th in ipairs(loops) do
+        if task and task.cancel then pcall(task.cancel, th) end
+    end
+    loops = {}
+    if gui then pcall(function() gui:Destroy() end) end
 end
 
-loadConfig()
-markVisited(game.JobId)
+offBtn.MouseButton1Click:Connect(fullUnload)
+genv.BFLiteUnload = fullUnload
+genv.BFLiteActive = true
 
-if S.FruitHop then
-	S.FruitCollect = true
+-- Горячая клавиша RightShift: скрыть/показать меню (не выключая функции)
+trackConn(UIS.InputBegan:Connect(function(inp, gpe)
+    if not gpe and inp.KeyCode == Enum.KeyCode.RightShift then
+        State.menuOpen = not State.menuOpen
+        gui.Enabled = State.menuOpen
+    end
+end))
+
+-- Загрузка сохранённых настроек и постановка автозапуска при перезаходе
+loadState()
+if State.autoStartOnRejoin then
+    setupAutoRejoin()
 end
-
-for k, fn in pairs(UI.bind) do
-	pcall(fn, S[k])
+genv.BFLiteAutoStart = function()
+    if not genv.BFLiteActive then
+        -- Повторный запуск того же кода при необходимости
+    end
+    loadState()
+    if State.autoStartOnRejoin then
+        setupAutoRejoin()
+    end
 end
-
-pcall(saveConfig)
-pcall(queueReload)
-notify("Fruit Hub ready" .. (S.FruitHop and " (Fruit Hop + Auto Collect ON)" or ""), "good")
-]==]
-
-local genv = (type(getgenv) == "function" and getgenv()) or _G
-genv.FruitHub_RawSource = SELF_SCRIPT_SOURCE
-
-if type(writefile) == "function" then
-	pcall(writefile, "FruitHub.lua", SELF_SCRIPT_SOURCE)
-end
-
-local qFn = (type(queue_on_teleport) == "function" and queue_on_teleport)
-	or (type(syn) == "table" and type(syn.queue_on_teleport) == "function" and syn.queue_on_teleport)
-	or (type(fluxus) == "table" and type(fluxus.queue_on_teleport) == "function" and fluxus.queue_on_teleport)
-	or nil
-
-if qFn then
-	if type(isfile) == "function" and type(readfile) == "function" then
-		local ok, exists = pcall(isfile, "FruitHub.lua")
-		if ok and exists then
-			pcall(qFn, 'loadstring(readfile("FruitHub.lua"))()')
-		else
-			pcall(qFn, SELF_SCRIPT_SOURCE)
-		end
-	else
-		pcall(qFn, SELF_SCRIPT_SOURCE)
-	end
-end
-
-loadstring(SELF_SCRIPT_SOURCE)()
