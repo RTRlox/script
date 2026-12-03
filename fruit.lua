@@ -1,52 +1,126 @@
 repeat task.wait() until game:IsLoaded()
-local P, H, T, R, Tw = game:GetService("Players"), game:GetService("HttpService"), game:GetService("TeleportService"), game:GetService("ReplicatedStorage"), game:GetService("TweenService")
-local LP, PID, ign, hop, tried = P.LocalPlayer, game.PlaceId, {}, false, {[game.JobId]=true}
-local Comm = function() return R:FindFirstChild("Remotes") and R.Remotes:FindFirstChild("CommF_") end
 
-task.spawn(function() while not LP.Character do pcall(function() Comm():InvokeServer("SetTeam","Pirates") end) task.wait(1) end end)
-repeat task.wait() until LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+local Players = game:GetService("Players")
+local HttpService = game:GetService("HttpService")
+local TeleportService = game:GetService("TeleportService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
 
-local function serverHop()
-    if hop then return end hop = true
-    local req = request or http_request or (syn and syn.request) if not req then return end
-    while task.wait(3.5) do pcall(function()
-        local d = H:JSONDecode(req({Url="https://games.roblox.com/v1/games/"..PID.."/servers/Public?sortOrder=Asc&limit=100",Method="GET"}).Body)
-        local c = {} for _,s in ipairs(d.data or {}) do if s.playing < s.maxPlayers-1 and not tried[s.id] then table.insert(c,s.id) end end
-        if #c>0 then local id=c[math.random(1,#c)] tried[id]=true T:TeleportToPlaceInstance(PID,id,LP) else tried={[game.JobId]=true} end
-    end) end
+local LocalPlayer = Players.LocalPlayer
+local PlaceId = game.PlaceId
+
+local State = {
+    Fly = true,
+    AutoStore = true,
+    DropDup = true,
+    AutoRoll = true,
+    AutoHop = true,
+    FlySpeed = 185,
+    HopTime = 300
+}
+
+local ignoredUntil = {}
+local hopping = false
+local busyFlying = false
+local tried = { [game.JobId] = true }
+
+local function comm()
+    local r = ReplicatedStorage:FindFirstChild("Remotes")
+    return r and r:FindFirstChild("CommF_")
 end
 
-task.spawn(function() while task.wait(15) do pcall(function() Comm():InvokeServer("Cousin","Buy") end) end end)
-
-task.spawn(function() while task.wait(1) do
-    local t = LP.Character:FindFirstChildOfClass("Tool") or LP.Backpack:FindFirstChildOfClass("Tool")
-    if t and t.Name:find("Fruit") then
-        pcall(function() Comm():InvokeServer("StoreFruit",t.Name,t) end) task.wait(2.5)
-        if t and t.Parent then
-            ign[t.Name] = os.clock() + 30
-            pcall(function() LP.Character.Humanoid:EquipTool(t) task.wait(0.2) Comm():InvokeServer("Drop",t.Name) end)
-            if t.Parent == LP.Character then t.Parent = workspace end
-        end
+task.spawn(function()
+    while not LocalPlayer.Character do
+        pcall(function() comm():InvokeServer("SetTeam", "Pirates") end)
+        task.wait(1)
     end
-end end)
+end)
 
-task.spawn(function() while task.wait(0.5) do if not hop then
-    for _,o in ipairs(workspace:GetChildren()) do
-        if o.Name:find("Fruit") and (not ign[o.Name] or os.clock()>ign[o.Name]) then
-            local p = o:FindFirstChild("Handle") or (o:IsA("BasePart") and o)
-            if p and LP.Character and LP.Character:FindFirstChild("HumanoidRootPart") then
-                local hrp = LP.Character.HumanoidRootPart
-                Tw:Create(hrp, TweenInfo.new(math.clamp((hrp.Position-p.Position).Magnitude/350, 0.2, 20), Enum.EasingStyle.Linear), {CFrame=p.CFrame+Vector3.new(0,1.5,0)}):Play()
-                task.wait(1) break
+repeat task.wait() until LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+
+local function isIgnored(name)
+    local t = ignoredUntil[name]
+    if not t then return false end
+    if os.clock() < t then return true end
+    ignoredUntil[name] = nil
+    return false
+end
+
+local function getHeldFruit()
+    local c = LocalPlayer.Character
+    local b = LocalPlayer:FindFirstChild("Backpack")
+    for _, container in ipairs({ c, b }) do
+        if container then
+            for _, item in ipairs(container:GetChildren()) do
+                if item:IsA("Tool") and string.find(item.Name, "Fruit") then
+                    return item
+                end
             end
         end
     end
-end end end)
-
-task.wait(12)
-local s = os.clock()
-while os.clock()-s < 300 do
-    local f = false for _,o in ipairs(workspace:GetChildren()) do if o.Name:find("Fruit") and (not ign[o.Name] or os.clock()>ign[o.Name]) then f=true break end end
-    if not f then break end task.wait(2)
+    return nil
 end
-serverHop()\
+
+local function dropFruit(tool)
+    if not tool or not tool.Parent then return end
+    ignoredUntil[tool.Name] = os.clock() + 30
+    local c = LocalPlayer.Character
+    local h = c and c:FindFirstChildOfClass("Humanoid")
+    if h and tool.Parent ~= c then
+        pcall(function() h:EquipTool(tool) end)
+        task.wait(0.25)
+    end
+    pcall(function() comm():InvokeServer("Drop", tool.Name) end)
+    task.wait(0.2)
+    if tool and tool.Parent == c then
+        pcall(function() tool.Parent = workspace end)
+    end
+end
+
+local function findFruit()
+    for _, o in ipairs(workspace:GetChildren()) do
+        if string.find(o.Name, "Fruit") and not isIgnored(o.Name) then
+            local part = o:FindFirstChild("Handle") or (o:IsA("BasePart") and o)
+            if part then return part.CFrame end
+        end
+    end
+    return nil
+end
+
+local function smoothFlyTo(targetCF)
+    if busyFlying or hopping then return end
+    local c = LocalPlayer.Character
+    local hrp = c and c:FindFirstChild("HumanoidRootPart")
+    local hum = c and c:FindFirstChildOfClass("Humanoid")
+    if not hrp or not hum then return end
+
+    busyFlying = true
+
+    local bv = Instance.new("BodyVelocity")
+    bv.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+    bv.Velocity = Vector3.zero
+    bv.Parent = hrp
+
+    local noclip = RunService.Stepped:Connect(function()
+        if c then
+            for _, p in ipairs(c:GetDescendants()) do
+                if p:IsA("BasePart") then p.CanCollide = false end
+            end
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.AssemblyAngularVelocity = Vector3.zero
+        end
+    end)
+
+    local goalCF = targetCF + Vector3.new(0, 1.5, 0)
+    local dist = (hrp.Position - goalCF.Position).Magnitude
+    local spd = math.clamp(State.FlySpeed, 80, 260)
+    local steps = math.max(1, math.ceil(dist / 250))
+
+    for i = 1, steps do
+        if not hrp.Parent or not State.Fly or hopping then break end
+        local pos = (i == steps) and goalCF.Position or hrp.Position:Lerp(goalCF.Position, i / steps)
+        local segDist = (hrp.Position - pos).Magnitude
+        local dur = math.clamp(segDist / spd, 0.15, 10)
+        local tw = TweenService:Create(hrp, TweenInfo.new(dur, Enum.EasingStyle.Linear), { CFrame = CFrame.new(pos
+                    
